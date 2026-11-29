@@ -1,5 +1,23 @@
 # Changelog
 
+## [2.0.0] — 2026-11-29 — Riscrittura nativa completa in Rust
+
+### Architettura e prestazioni
+
+- Riscrittura integrale da Python/PySide6 QML a **Rust nativo** suddiviso in 4 crate (`ocr-core`, `ocr-image`, `ocr-runtime`, `ocr-ui`) basate sulle crate condivise `rust-suite-common` (`suite-platform`, `suite-dbus`, `suite-process`, `suite-ui`).
+- Interfaccia **Dark Neumorphism** su `iced::daemon` + `tiny-skia` fedele al pixel alla versione 1.1.0 (porting 1:1 dello shader `neumorphic.frag`, stesse viste `OCR`, `Batch`, `Log`, `Impostazioni`, breakpoint `900/620 px`, scorciatoie `Ctrl+O` / `Ctrl+Enter` / `Ctrl+Shift+C` / `Ctrl+V` / `Ctrl+Q` / `Esc`, drag & drop, dialoghi nativi XDG Portal e system tray `ksni` con close-to-tray).
+- Preprocessing contrasto BT.601 **in-place su `&mut [u8]`** con LUT 256 voci: elimina il picco NumPy float32 da +206 MiB (4× più veloce su 4K: `48.5 ms` vs `194 ms`).
+- Rendering PDF migrato a Poppler (`pdfinfo` + `pdftoppm`), MIT-compatibile, isolato da crash di PDF corrotti e cancellabile istantaneamente senza RAM persistente in-process.
+- Sottoprocesso `llama-server` gestito tramite `suite-process` (thread spawner dedicato con `setsid` + `PR_SET_PDEATHSIG=SIGKILL` + `killpg` teardown e ambiente oneAPI/SYCL isolato).
+- Compatibilità al 100% con configurazione esistente (`$XDG_CONFIG_HOME/glm-ocr/settings.json`), cache GGUF e sidecar `.verified` (`$XDG_CACHE_HOME/glm-ocr/models/gguf`) e output collision-free `hard_link(2)`.
+
+### Benchmark Prima (1.1.0 Python) vs Dopo (2.0.0 Rust)
+
+- **Cold start**: `479 ms` → **`17 ms`** (28.2× più veloce)
+- **Chiusura ordinata `SIGTERM`**: `116 ms` → **`3 ms`** (38.7× più veloce)
+- **RAM Idle Wayland (`Pss`)**: `159.2 MiB` → **`33.9 MiB`** (-78.7%, 8 thread vs 31, CPU idle `0.00%`)
+- **Spazio su disco**: `.venv` `555 MiB` → binario release **`14 MiB`** (installazione completa in `~/Programmi/OCR_at_home` da `1.3 GiB` a `191 MiB` incluso `llama-server` SYCL)
+
 ## [1.1.0] — 2026-11-25
 
 ### Interfaccia

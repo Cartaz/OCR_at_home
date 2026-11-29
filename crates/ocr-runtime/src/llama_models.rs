@@ -168,7 +168,7 @@ async fn download_model_file_async(
 ) -> Result<(), OcrError> {
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(30))
-        .user_agent("glm-ocr/1.1.0")
+        .user_agent("glm-ocr/2.0.0")
         .build()
         .map_err(|e| OcrError::model_load(GGUF_MODEL_ID, e.to_string()))?;
 

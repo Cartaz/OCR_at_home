@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use suite_platform::XdgPaths;
 
 pub const APP_NAME: &str = "GLM OCR";
-pub const APP_VERSION: &str = "1.1.0";
+pub const APP_VERSION: &str = "2.0.0";
 pub const APP_ID: &str = "com.glm-ocr.app";
 pub const APP_SLUG: &str = "glm-ocr";
 pub const APP_DESCRIPTION: &str = "Riconoscimento ottico con motore GLM-OCR (llama.cpp + SYCL)";

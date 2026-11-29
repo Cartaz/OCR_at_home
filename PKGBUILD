@@ -1,6 +1,6 @@
 # Maintainer: Cartaz
 pkgname=glm-ocr
-pkgver=1.1.0
+pkgver=2.0.0
 pkgrel=1
 pkgdesc="OCR locale con GLM-OCR e llama.cpp SYCL (Rust nativo)"
 arch=('x86_64')
@@ -17,7 +17,7 @@ sha256sums=('SKIP')
 
 pkgver() {
     cd "$srcdir/$pkgname"
-    printf "1.1.0.r%s.g%s" "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+    printf "2.0.0.r%s.g%s" "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
 }
 
 build() {

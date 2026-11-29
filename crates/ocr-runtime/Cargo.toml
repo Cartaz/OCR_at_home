@@ -1,0 +1,21 @@
+[package]
+name = "ocr-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ocr-core.workspace = true
+ocr-image.workspace = true
+suite-process.workspace = true
+reqwest.workspace = true
+tokio.workspace = true
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+regex.workspace = true
+tracing.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+image.workspace = true

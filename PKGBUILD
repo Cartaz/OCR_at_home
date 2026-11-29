@@ -1,25 +1,17 @@
 # Maintainer: Cartaz
 pkgname=glm-ocr
-# Built from the git checkout: pkgver() derives the version from history.
-# Unlike install.sh (which pins and compiles llama.cpp), this package uses the
-# distribution's llama-cpp + ggml-sycl build.
 pkgver=1.1.0
 pkgrel=1
-pkgdesc="OCR locale con GLM-OCR e llama.cpp SYCL"
+pkgdesc="OCR locale con GLM-OCR e llama.cpp SYCL (Rust nativo)"
 arch=('x86_64')
 url="https://github.com/Cartaz/OCR_at_home"
 license=('MIT')
 depends=(
-    'python'
-    'pyside6'
-    'python-pillow'
-    'python-numpy'
-    'python-pymupdf'
-    'python-huggingface-hub'
+    'poppler'
     'llama-cpp'
     'ggml-sycl'
 )
-makedepends=('git')
+makedepends=('git' 'cargo')
 source=("$pkgname::git+https://github.com/Cartaz/OCR_at_home.git")
 sha256sums=('SKIP')
 
@@ -28,24 +20,13 @@ pkgver() {
     printf "1.1.0.r%s.g%s" "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
 }
 
+build() {
+    cd "$srcdir/$pkgname"
+    cargo build --release --locked --bin glm-ocr
+}
+
 package() {
-    local appdir="$pkgdir/usr/share/glm-ocr"
-    install -dm755 "$appdir"
-
-    cp -a \
-        "$srcdir/$pkgname/assets" \
-        "$srcdir/$pkgname/config" \
-        "$srcdir/$pkgname/core" \
-        "$srcdir/$pkgname/ui" \
-        "$appdir/"
-    install -Dm644 "$srcdir/$pkgname/main.py" "$appdir/main.py"
-
-    install -dm755 "$pkgdir/usr/bin"
-    cat > "$pkgdir/usr/bin/glm-ocr" <<'EOF'
-#!/bin/sh
-exec /usr/bin/python /usr/share/glm-ocr/main.py "$@"
-EOF
-    chmod 755 "$pkgdir/usr/bin/glm-ocr"
+    install -Dm755 "$srcdir/$pkgname/target/release/glm-ocr" "$pkgdir/usr/bin/glm-ocr"
 
     install -Dm644 \
         "$srcdir/$pkgname/assets/icons/glm-ocr.svg" \
@@ -62,5 +43,6 @@ Icon=glm-ocr
 Terminal=false
 Categories=Office;Graphics;
 StartupNotify=true
+StartupWMClass=com.glm-ocr.app
 EOF
 }

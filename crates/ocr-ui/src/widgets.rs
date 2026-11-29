@@ -1,0 +1,801 @@
+//! Pixel-faithful Dark Neumorphism widgets mirroring `ui/qml/components/*.qml`.
+
+use iced::widget::{
+    Space, button, checkbox, column, container, pick_list, row, scrollable, text, text_input,
+    tooltip,
+};
+use iced::{Alignment, Background, Border, Color, Element, Font, Length, Padding, Shadow};
+use suite_ui::{CssNeuPreset, ThemeTokens, css_neu_surface};
+
+use crate::icons::{IconCache, IconName, IconTone};
+
+pub const COLOR_SURFACE: Color = ThemeTokens::SURFACE;
+pub const COLOR_ACCENT: Color = ThemeTokens::ACCENT;
+pub const COLOR_TEXT_PRIMARY: Color = ThemeTokens::TEXT;
+pub const COLOR_TEXT_SECONDARY: Color = ThemeTokens::MUTED;
+pub const COLOR_TEXT_MUTED: Color = Color::from_rgb(90.0 / 255.0, 90.0 / 255.0, 90.0 / 255.0);
+pub const COLOR_SELECT_TEXT: Color = Color::from_rgb(218.0 / 255.0, 218.0 / 255.0, 218.0 / 255.0);
+pub const COLOR_HAIRLINE: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.04);
+pub const COLOR_SCROLL_THUMB: Color =
+    Color::from_rgba(135.0 / 255.0, 135.0 / 255.0, 135.0 / 255.0, 0.28);
+pub const COLOR_SCROLL_THUMB_HOVER: Color =
+    Color::from_rgba(135.0 / 255.0, 135.0 / 255.0, 135.0 / 255.0, 0.42);
+pub const COLOR_SELECTION: Color = Color::from_rgba(1.0, 102.0 / 255.0, 0.0, 0.28);
+pub const DISABLED_OPACITY: f32 = 0.34;
+
+pub const RADIUS_LG: f32 = 22.0;
+pub const RADIUS_MD: f32 = 16.0;
+pub const RADIUS_SM: f32 = 12.0;
+
+pub fn font_ui_bold() -> Font {
+    Font {
+        weight: iced::font::Weight::Bold,
+        ..Font::with_name(ThemeTokens::FONT_NAME)
+    }
+}
+
+pub fn font_ui_semibold() -> Font {
+    Font {
+        weight: iced::font::Weight::Semibold,
+        ..Font::with_name(ThemeTokens::FONT_NAME)
+    }
+}
+
+pub fn font_mono() -> Font {
+    Font::MONOSPACE
+}
+
+pub fn panel<'a, Message: 'a>(
+    content: impl Into<Element<'a, Message>>,
+    narrow: bool,
+) -> Element<'a, Message> {
+    let pad = if narrow { 17.0 } else { 22.0 };
+    css_neu_surface(content, CssNeuPreset::Raised)
+        .radius(RADIUS_LG)
+        .padding(pad)
+        .width(Length::Fill)
+        .into()
+}
+
+pub fn status_dot<'a, Message: 'a>(active: bool) -> Element<'a, Message> {
+    let color = if active {
+        COLOR_ACCENT
+    } else {
+        COLOR_TEXT_MUTED
+    };
+    let preset = if active {
+        CssNeuPreset::DotActive
+    } else {
+        CssNeuPreset::InsetSmall
+    };
+    css_neu_surface(Space::new(8.0, 8.0), preset)
+        .radius(4.0)
+        .color(color)
+        .width(Length::Fixed(8.0))
+        .height(Length::Fixed(8.0))
+        .into()
+}
+
+pub fn status_pill<'a, Message: 'a>(
+    label: String,
+    active: bool,
+    narrow: bool,
+) -> Element<'a, Message> {
+    let h = if narrow { 34.0 } else { 38.0 };
+    let content = row![
+        status_dot(active),
+        text(label).size(12).color(COLOR_TEXT_SECONDARY),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    css_neu_surface(
+        container(content)
+            .align_y(Alignment::Center)
+            .padding([0.0, 14.0])
+            .height(Length::Fixed(h)),
+        CssNeuPreset::InsetSmall,
+    )
+    .radius(h * 0.5)
+    .height(Length::Fixed(h))
+    .into()
+}
+
+pub fn chip<'a, Message: 'a>(label: String, active: bool) -> Element<'a, Message> {
+    let preset = if active {
+        CssNeuPreset::ActiveInsetGlow
+    } else {
+        CssNeuPreset::InsetSmall
+    };
+    let color = if active {
+        COLOR_ACCENT
+    } else {
+        COLOR_TEXT_SECONDARY
+    };
+    css_neu_surface(
+        container(text(label).size(11).font(font_ui_semibold()).color(color))
+            .align_y(Alignment::Center)
+            .padding([0.0, 11.0])
+            .height(Length::Fixed(30.0)),
+        preset,
+    )
+    .radius(15.0)
+    .height(Length::Fixed(30.0))
+    .into()
+}
+
+pub fn field_label<'a, Message: 'a>(label: &'a str) -> Element<'a, Message> {
+    text(label)
+        .size(12)
+        .font(font_ui_bold())
+        .color(COLOR_TEXT_SECONDARY)
+        .into()
+}
+
+pub fn meta_text<'a, Message: 'a>(label: impl Into<String>) -> Element<'a, Message> {
+    text(label.into()).size(12).color(COLOR_TEXT_MUTED).into()
+}
+
+pub fn hairline<'a, Message: 'a>() -> Element<'a, Message> {
+    container(Space::new(Length::Fill, Length::Fixed(1.0)))
+        .style(|_| container::Style {
+            background: Some(Background::Color(COLOR_HAIRLINE)),
+            ..Default::default()
+        })
+        .width(Length::Fill)
+        .height(Length::Fixed(1.0))
+        .into()
+}
+
+pub fn section_heading<'a, Message: 'a>(
+    title: &'a str,
+    description: &'a str,
+    chip_text: Option<String>,
+    chip_active: bool,
+    narrow: bool,
+) -> Element<'a, Message> {
+    let text_col = column![
+        text(title)
+            .size(18)
+            .font(font_ui_bold())
+            .color(COLOR_TEXT_PRIMARY),
+        text(description).size(14).color(COLOR_TEXT_SECONDARY),
+    ]
+    .spacing(7)
+    .width(Length::Fill);
+
+    let body: Element<'a, Message> = match (chip_text, narrow) {
+        (Some(ct), false) if !ct.is_empty() => row![text_col, chip(ct, chip_active)]
+            .spacing(20)
+            .align_y(Alignment::Start)
+            .width(Length::Fill)
+            .into(),
+        (Some(ct), true) if !ct.is_empty() => column![text_col, chip(ct, chip_active)]
+            .spacing(10)
+            .width(Length::Fill)
+            .into(),
+        _ => text_col.into(),
+    };
+
+    container(body)
+        .padding(Padding {
+            top: 0.0,
+            right: 4.0,
+            bottom: 0.0,
+            left: 4.0,
+        })
+        .width(Length::Fill)
+        .into()
+}
+
+pub fn progress_block<'a, Message: 'a>(
+    label: String,
+    value_text: String,
+    value: f32,
+) -> Element<'a, Message> {
+    let clamped = value.clamp(0.0, 1.0);
+    let header = row![
+        text(label).size(12).color(COLOR_TEXT_SECONDARY),
+        Space::with_width(Length::Fill),
+        text(value_text).size(12).color(COLOR_TEXT_SECONDARY),
+    ]
+    .width(Length::Fill);
+
+    let filled_portions =
+        ((clamped * 1000.0).round() as u16).max(if clamped > 0.002 { 1 } else { 0 });
+    let empty_portions = 1000u16.saturating_sub(filled_portions);
+
+    let bar_inner: Element<'a, Message> = if filled_portions == 0 {
+        Space::new(Length::Fill, Length::Fixed(12.0)).into()
+    } else if empty_portions == 0 {
+        css_neu_surface(
+            Space::new(Length::Fill, Length::Fixed(12.0)),
+            CssNeuPreset::ProgressGlow,
+        )
+        .radius(6.0)
+        .color(COLOR_ACCENT)
+        .width(Length::Fill)
+        .height(Length::Fixed(12.0))
+        .into()
+    } else {
+        row![
+            css_neu_surface(
+                Space::new(Length::Fill, Length::Fixed(12.0)),
+                CssNeuPreset::ProgressGlow
+            )
+            .radius(6.0)
+            .color(COLOR_ACCENT)
+            .width(Length::FillPortion(filled_portions))
+            .height(Length::Fixed(12.0)),
+            Space::with_width(Length::FillPortion(empty_portions)),
+        ]
+        .width(Length::Fill)
+        .height(Length::Fixed(12.0))
+        .into()
+    };
+
+    let track = css_neu_surface(bar_inner, CssNeuPreset::InsetSmall)
+        .radius(6.0)
+        .width(Length::Fill)
+        .height(Length::Fixed(12.0));
+
+    container(column![header, track].spacing(9).width(Length::Fill))
+        .padding(Padding {
+            top: 0.0,
+            right: 4.0,
+            bottom: 0.0,
+            left: 4.0,
+        })
+        .width(Length::Fill)
+        .into()
+}
+
+pub fn transparent_button_style(_theme: &iced::Theme, _status: button::Status) -> button::Style {
+    button::Style {
+        background: None,
+        text_color: COLOR_TEXT_SECONDARY,
+        border: Border::default(),
+        shadow: Shadow::default(),
+    }
+}
+
+pub fn with_tooltip<'a, Message: 'a>(
+    content: impl Into<Element<'a, Message>>,
+    tip: &'a str,
+) -> Element<'a, Message> {
+    if tip.is_empty() {
+        return content.into();
+    }
+    tooltip(
+        content,
+        container(text(tip).size(12).color(COLOR_TEXT_PRIMARY))
+            .padding([5.0, 8.0])
+            .style(|_| container::Style {
+                background: Some(Background::Color(COLOR_SURFACE)),
+                border: Border {
+                    color: Color::from_rgba(1.0, 102.0 / 255.0, 0.0, 0.55),
+                    width: 1.0,
+                    radius: 8.0.into(),
+                },
+                ..Default::default()
+            }),
+        tooltip::Position::Bottom,
+    )
+    .into()
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn neu_button<'a, Message: Clone + 'a>(
+    icons: &IconCache,
+    label: impl Into<String>,
+    icon: Option<IconName>,
+    primary: bool,
+    enabled: bool,
+    height: f32,
+    tip: &'a str,
+    on_press: Message,
+) -> Element<'a, Message> {
+    let label_str = label.into();
+    let (tone, text_color) = if !enabled {
+        (IconTone::Disabled, COLOR_TEXT_SECONDARY)
+    } else if primary {
+        (IconTone::Accent, COLOR_ACCENT)
+    } else {
+        (IconTone::Secondary, COLOR_TEXT_SECONDARY)
+    };
+
+    let mut content_row = row![].spacing(9).align_y(Alignment::Center);
+    if let Some(ic) = icon {
+        content_row = content_row.push(icons.widget(ic, tone, 20.0));
+    }
+    if !label_str.is_empty() {
+        content_row = content_row.push(text(label_str).size(14).font(font_ui_semibold()).color(
+            if enabled {
+                text_color
+            } else {
+                Color {
+                    a: DISABLED_OPACITY,
+                    ..text_color
+                }
+            },
+        ));
+    }
+
+    let btn_inner = container(content_row)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
+        .padding([0.0, 16.0])
+        .height(Length::Fixed(height));
+
+    let btn = button(btn_inner)
+        .padding(0)
+        .style(transparent_button_style)
+        .on_press_maybe(enabled.then_some(on_press));
+
+    let surface = css_neu_surface(btn, CssNeuPreset::RaisedSoft)
+        .radius(RADIUS_MD)
+        .height(Length::Fixed(height))
+        .opacity(if enabled { 1.0 } else { DISABLED_OPACITY });
+
+    with_tooltip(surface, tip)
+}
+
+pub fn neu_icon_button<'a, Message: Clone + 'static>(
+    icons: &IconCache,
+    icon: IconName,
+    enabled: bool,
+    compact: bool,
+    tip: &'a str,
+    on_press: Message,
+) -> Element<'a, Message> {
+    let dim = if compact { 34.0 } else { 42.0 };
+    let radius = if compact { 11.0 } else { 14.0 };
+    let icon_size = if compact { 17.0 } else { 20.0 };
+    let tone = if enabled {
+        IconTone::Secondary
+    } else {
+        IconTone::Disabled
+    };
+
+    let inner = container(icons.widget(icon, tone, icon_size))
+        .width(Length::Fixed(dim))
+        .height(Length::Fixed(dim))
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center);
+
+    let btn = button(inner)
+        .padding(0)
+        .style(transparent_button_style)
+        .on_press_maybe(enabled.then_some(on_press));
+
+    let surface = css_neu_surface(btn, CssNeuPreset::RaisedSoft)
+        .radius(radius)
+        .width(Length::Fixed(dim))
+        .height(Length::Fixed(dim))
+        .opacity(if enabled { 1.0 } else { DISABLED_OPACITY });
+
+    with_tooltip(surface, tip)
+}
+
+pub fn neu_compact_text_button<'a, Message: Clone + 'a>(
+    label: &'a str,
+    enabled: bool,
+    tip: &'a str,
+    on_press: Message,
+) -> Element<'a, Message> {
+    let color = if enabled {
+        COLOR_TEXT_SECONDARY
+    } else {
+        Color {
+            a: DISABLED_OPACITY,
+            ..COLOR_TEXT_SECONDARY
+        }
+    };
+    let inner = container(text(label).size(14).color(color))
+        .width(Length::Fixed(34.0))
+        .height(Length::Fixed(34.0))
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center);
+
+    let btn = button(inner)
+        .padding(0)
+        .style(transparent_button_style)
+        .on_press_maybe(enabled.then_some(on_press));
+
+    let surface = css_neu_surface(btn, CssNeuPreset::RaisedSoft)
+        .radius(11.0)
+        .width(Length::Fixed(34.0))
+        .height(Length::Fixed(34.0))
+        .opacity(if enabled { 1.0 } else { DISABLED_OPACITY });
+
+    with_tooltip(surface, tip)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn nav_button<'a, Message: Clone + 'static>(
+    icons: &IconCache,
+    label: &'a str,
+    icon: IconName,
+    current: bool,
+    compact_bar: bool,
+    icon_only: bool,
+    tip: &'a str,
+    on_press: Message,
+) -> Element<'a, Message> {
+    let tone = if current {
+        IconTone::Accent
+    } else {
+        IconTone::Secondary
+    };
+    let text_color = if current {
+        COLOR_ACCENT
+    } else {
+        COLOR_TEXT_SECONDARY
+    };
+    let preset = if current {
+        CssNeuPreset::ActiveInsetGlow
+    } else {
+        CssNeuPreset::RaisedSoft
+    };
+
+    let height = if compact_bar { 40.0 } else { 48.0 };
+    let content: Element<'a, Message> = if icon_only {
+        container(icons.widget(icon, tone, 20.0))
+            .width(Length::Fixed(40.0))
+            .height(Length::Fixed(height))
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
+            .into()
+    } else {
+        let h_pad = if compact_bar { 11.0 } else { 14.0 };
+        container(
+            row![
+                icons.widget(icon, tone, 20.0),
+                text(label).size(14).color(text_color),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center),
+        )
+        .align_y(Alignment::Center)
+        .padding([0.0, h_pad])
+        .width(if compact_bar {
+            Length::Shrink
+        } else {
+            Length::Fill
+        })
+        .height(Length::Fixed(height))
+        .into()
+    };
+
+    let btn = button(content)
+        .padding(0)
+        .width(if compact_bar {
+            if icon_only {
+                Length::Fixed(40.0)
+            } else {
+                Length::Shrink
+            }
+        } else {
+            Length::Fill
+        })
+        .style(transparent_button_style)
+        .on_press(on_press);
+
+    let surface = css_neu_surface(btn, preset)
+        .radius(RADIUS_MD)
+        .width(if compact_bar {
+            if icon_only {
+                Length::Fixed(40.0)
+            } else {
+                Length::Shrink
+            }
+        } else {
+            Length::Fill
+        })
+        .height(Length::Fixed(height));
+
+    with_tooltip(surface, tip)
+}
+
+pub fn neu_toggle<'a, Message: Clone + 'a>(
+    checked: bool,
+    enabled: bool,
+    on_toggle: Message,
+) -> Element<'a, Message> {
+    let track_preset = if checked {
+        CssNeuPreset::ActiveInsetGlow
+    } else {
+        CssNeuPreset::InsetSmall
+    };
+    let knob_color = if checked {
+        COLOR_ACCENT
+    } else {
+        COLOR_TEXT_SECONDARY
+    };
+    let knob_preset = if checked {
+        CssNeuPreset::KnobChecked
+    } else {
+        CssNeuPreset::RaisedSoft
+    };
+
+    let knob = css_neu_surface(Space::new(20.0, 20.0), knob_preset)
+        .radius(10.0)
+        .color(knob_color)
+        .width(Length::Fixed(20.0))
+        .height(Length::Fixed(20.0));
+
+    let inner = if checked {
+        row![Space::with_width(Length::Fixed(29.0)), knob]
+            .align_y(Alignment::Center)
+            .width(Length::Fixed(54.0))
+            .height(Length::Fixed(30.0))
+    } else {
+        row![Space::with_width(Length::Fixed(5.0)), knob]
+            .align_y(Alignment::Center)
+            .width(Length::Fixed(54.0))
+            .height(Length::Fixed(30.0))
+    };
+
+    let btn = button(inner)
+        .padding(0)
+        .style(transparent_button_style)
+        .on_press_maybe(enabled.then_some(on_toggle));
+
+    css_neu_surface(btn, track_preset)
+        .radius(15.0)
+        .width(Length::Fixed(54.0))
+        .height(Length::Fixed(30.0))
+        .opacity(if enabled { 1.0 } else { DISABLED_OPACITY })
+        .into()
+}
+
+pub fn setting_row<'a, Message: Clone + 'a>(
+    label: &'a str,
+    help: &'a str,
+    checked: bool,
+    enabled: bool,
+    on_toggle: Message,
+) -> Element<'a, Message> {
+    let left = column![
+        field_label(label),
+        text(help).size(14).color(COLOR_TEXT_SECONDARY),
+    ]
+    .spacing(4)
+    .width(Length::Fill);
+
+    column![
+        row![left, neu_toggle(checked, enabled, on_toggle)]
+            .spacing(20)
+            .align_y(Alignment::Center)
+            .width(Length::Fill),
+        Space::with_height(18.0),
+        hairline(),
+    ]
+    .width(Length::Fill)
+    .into()
+}
+
+pub fn neu_text_input<'a, Message: Clone + 'a>(
+    value: &str,
+    placeholder: &str,
+    id: text_input::Id,
+    on_input: impl Fn(String) -> Message + 'a,
+) -> Element<'a, Message> {
+    let input = text_input(placeholder, value)
+        .id(id)
+        .size(14)
+        .padding(Padding {
+            top: 12.0,
+            right: 13.0,
+            bottom: 12.0,
+            left: 13.0,
+        })
+        .width(Length::Fill)
+        .style(|_theme, _status| text_input::Style {
+            background: Background::Color(Color::TRANSPARENT),
+            border: Border::default(),
+            icon: COLOR_TEXT_MUTED,
+            placeholder: COLOR_TEXT_MUTED,
+            value: COLOR_TEXT_PRIMARY,
+            selection: COLOR_SELECTION,
+        })
+        .on_input(on_input);
+
+    css_neu_surface(
+        container(input)
+            .align_y(Alignment::Center)
+            .height(Length::Fixed(46.0))
+            .width(Length::Fill),
+        CssNeuPreset::InsetSmall,
+    )
+    .radius(RADIUS_MD)
+    .height(Length::Fixed(46.0))
+    .width(Length::Fill)
+    .into()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelectOption<T: Clone + PartialEq> {
+    pub label: String,
+    pub value: T,
+}
+
+impl<T: Clone + PartialEq> std::fmt::Display for SelectOption<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.label)
+    }
+}
+
+pub fn neu_select<'a, T, Message>(
+    options: &'a [SelectOption<T>],
+    selected: Option<SelectOption<T>>,
+    enabled: bool,
+    on_select: impl Fn(SelectOption<T>) -> Message + 'a,
+) -> Element<'a, Message>
+where
+    T: Clone + PartialEq + 'a,
+    Message: Clone + 'a,
+{
+    let inner: Element<'a, Message> = if enabled {
+        pick_list(options, selected, on_select)
+            .text_size(14)
+            .padding(Padding {
+                top: 12.0,
+                right: 14.0,
+                bottom: 12.0,
+                left: 13.0,
+            })
+            .width(Length::Fill)
+            .style(|_theme, status| {
+                let opened = matches!(status, pick_list::Status::Opened);
+                pick_list::Style {
+                    text_color: COLOR_SELECT_TEXT,
+                    placeholder_color: COLOR_TEXT_MUTED,
+                    handle_color: COLOR_ACCENT,
+                    background: Background::Color(Color::TRANSPARENT),
+                    border: Border {
+                        color: if opened {
+                            COLOR_ACCENT
+                        } else {
+                            Color::TRANSPARENT
+                        },
+                        width: if opened { 1.0 } else { 0.0 },
+                        radius: RADIUS_MD.into(),
+                    },
+                }
+            })
+            .menu_style(|_theme| iced::overlay::menu::Style {
+                background: Background::Color(COLOR_SURFACE),
+                border: Border {
+                    color: ThemeTokens::COMBO_POPUP_BORDER,
+                    width: 1.0,
+                    radius: RADIUS_SM.into(),
+                },
+                text_color: COLOR_SELECT_TEXT,
+                selected_text_color: COLOR_ACCENT,
+                selected_background: Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.04)),
+            })
+            .into()
+    } else {
+        let label = selected.map(|o| o.label).unwrap_or_default();
+        container(
+            row![
+                text(label).size(14).color(COLOR_SELECT_TEXT),
+                Space::with_width(Length::Fill),
+                text("⌄").size(16).color(COLOR_ACCENT),
+            ]
+            .align_y(Alignment::Center),
+        )
+        .padding([0.0, 13.0])
+        .align_y(Alignment::Center)
+        .width(Length::Fill)
+        .height(Length::Fixed(46.0))
+        .into()
+    };
+
+    css_neu_surface(inner, CssNeuPreset::InsetSmall)
+        .radius(RADIUS_MD)
+        .width(Length::Fill)
+        .height(Length::Fixed(46.0))
+        .opacity(if enabled { 1.0 } else { DISABLED_OPACITY })
+        .into()
+}
+
+pub fn neu_checkbox<'a, Message: Clone + 'a>(
+    label: &'a str,
+    checked: bool,
+    on_toggle: impl Fn(bool) -> Message + 'a,
+) -> Element<'a, Message> {
+    checkbox(label, checked)
+        .size(16)
+        .spacing(9)
+        .text_size(14)
+        .style(|_theme, status| {
+            let is_checked = matches!(
+                status,
+                checkbox::Status::Active { is_checked: true }
+                    | checkbox::Status::Hovered { is_checked: true }
+                    | checkbox::Status::Disabled { is_checked: true }
+            );
+            checkbox::Style {
+                background: Background::Color(if is_checked {
+                    COLOR_ACCENT
+                } else {
+                    Color::from_rgb(0.95, 0.95, 0.95)
+                }),
+                icon_color: COLOR_SURFACE,
+                border: Border {
+                    color: if is_checked {
+                        COLOR_ACCENT
+                    } else {
+                        Color::from_rgb(0.46, 0.46, 0.46)
+                    },
+                    width: if is_checked { 0.0 } else { 1.0 },
+                    radius: 3.0.into(),
+                },
+                text_color: Some(COLOR_TEXT_SECONDARY),
+            }
+        })
+        .on_toggle(on_toggle)
+        .into()
+}
+
+pub fn scrollbar_style(_theme: &iced::Theme, status: scrollable::Status) -> scrollable::Style {
+    let scroller_color = match status {
+        scrollable::Status::Hovered { .. } | scrollable::Status::Dragged { .. } => {
+            COLOR_SCROLL_THUMB_HOVER
+        }
+        scrollable::Status::Active => COLOR_SCROLL_THUMB,
+    };
+    let rail = scrollable::Rail {
+        background: None,
+        border: Border::default(),
+        scroller: scrollable::Scroller {
+            color: scroller_color,
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 4.0.into(),
+            },
+        },
+    };
+    scrollable::Style {
+        container: container::Style::default(),
+        vertical_rail: rail,
+        horizontal_rail: rail,
+        gap: None,
+    }
+}
+
+pub fn inset_text_view<'a, Message: 'a>(
+    content_text: String,
+    pixel_size: u16,
+    text_color: Color,
+    line_height_factor: f32,
+    height: f32,
+    scroll_id: Option<scrollable::Id>,
+) -> Element<'a, Message> {
+    let body = container(
+        text(content_text)
+            .font(font_mono())
+            .size(pixel_size)
+            .color(text_color)
+            .line_height(iced::widget::text::LineHeight::Relative(line_height_factor)),
+    )
+    .padding(18.0)
+    .width(Length::Fill);
+
+    let mut scroll = scrollable(body)
+        .width(Length::Fill)
+        .height(Length::Fixed(height))
+        .style(scrollbar_style);
+    if let Some(id) = scroll_id {
+        scroll = scroll.id(id);
+    }
+
+    css_neu_surface(scroll, CssNeuPreset::InsetSmall)
+        .radius(RADIUS_MD)
+        .width(Length::Fill)
+        .height(Length::Fixed(height))
+        .into()
+}

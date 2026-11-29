@@ -1,0 +1,24 @@
+[package]
+name = "ocr-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "glm-ocr"
+path = "src/main.rs"
+
+[dependencies]
+ocr-core.workspace = true
+ocr-image.workspace = true
+ocr-runtime.workspace = true
+suite-platform.workspace = true
+suite-dbus.workspace = true
+suite-ui.workspace = true
+iced.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+arboard.workspace = true
+image.workspace = true
+jiff.workspace = true

@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use iced::keyboard::{self, Key, Modifiers};
-use iced::widget::{scrollable, text_input};
+use iced::widget::scrollable;
 use iced::{Element, Event, Size, Subscription, Task, window};
 use ocr_core::constants::{
     APP_ID, APP_NAME, MAX_BATCH_SIZE, MAX_IMAGE_SIZE_BYTES, MAX_IMAGE_SIZE_MB, WINDOW_MIN_HEIGHT,
@@ -278,12 +278,12 @@ pub struct App {
     // Logs state
     pub log_text: String,
     pub log_auto_scroll: bool,
-    pub log_scroll_id: scrollable::Id,
-    pub workspace_scroll_id: scrollable::Id,
+    pub log_scroll_id: iced::widget::Id,
+    pub workspace_scroll_id: iced::widget::Id,
 
     // Settings form state
     pub form: SettingsForm,
-    pub output_dir_input_id: text_input::Id,
+    pub output_dir_input_id: iced::widget::Id,
     pub auto_unload_options: Vec<SelectOption<u32>>,
     pub context_size_options: Vec<SelectOption<u32>>,
     pub batch_format_options: Vec<SelectOption<String>>,
@@ -421,10 +421,10 @@ impl App {
             batch_progress: ProgressState::default(),
             log_text: "Log non ancora caricato.".to_string(),
             log_auto_scroll: true,
-            log_scroll_id: scrollable::Id::unique(),
-            workspace_scroll_id: scrollable::Id::unique(),
+            log_scroll_id: iced::widget::Id::unique(),
+            workspace_scroll_id: iced::widget::Id::unique(),
             form,
-            output_dir_input_id: text_input::Id::unique(),
+            output_dir_input_id: iced::widget::Id::unique(),
             auto_unload_options,
             context_size_options,
             batch_format_options,
@@ -449,14 +449,14 @@ impl App {
 
     pub fn subscription(&self) -> Subscription<Message> {
         let core_rx = Arc::clone(&self.core_rx);
-        let core_sub = Subscription::run_with_id("core-events", async_stream_from_rx(core_rx))
-            .map(Message::CoreEvent);
+        let core_sub =
+            Subscription::run_with(Source(core_rx), stream_from_source).map(Message::CoreEvent);
 
         let tray_rx = Arc::clone(&self.tray_rx);
-        let tray_sub = Subscription::run_with_id("tray-events", async_stream_from_rx(tray_rx))
-            .map(Message::TrayEvent);
+        let tray_sub =
+            Subscription::run_with(Source(tray_rx), stream_from_source).map(Message::TrayEvent);
 
-        let sig_sub = Subscription::run_with_id("posix-signals", unix_signals_stream());
+        let sig_sub = Subscription::run(unix_signals_stream);
 
         let events_sub = iced::event::listen_with(|event, status, _id| match event {
             Event::Window(window::Event::Resized(size)) => Some(Message::WindowResized(size)),
@@ -561,14 +561,14 @@ impl App {
             // Navigation
             Message::SetView(view) => {
                 self.view = view;
-                let mut tasks = vec![scrollable::snap_to(
+                let mut tasks = vec![iced::widget::operation::snap_to(
                     self.workspace_scroll_id.clone(),
                     scrollable::RelativeOffset::START,
                 )];
                 if view == ActiveView::Logs {
                     self.refresh_logs();
                     if self.log_auto_scroll {
-                        tasks.push(scrollable::snap_to(
+                        tasks.push(iced::widget::operation::snap_to(
                             self.log_scroll_id.clone(),
                             scrollable::RelativeOffset::END,
                         ));
@@ -871,7 +871,7 @@ impl App {
             Message::RefreshLogs | Message::LogsPollTick => {
                 self.refresh_logs();
                 if self.log_auto_scroll {
-                    return scrollable::snap_to(
+                    return iced::widget::operation::snap_to(
                         self.log_scroll_id.clone(),
                         scrollable::RelativeOffset::END,
                     );
@@ -881,7 +881,7 @@ impl App {
             Message::SetLogAutoScroll(checked) => {
                 self.log_auto_scroll = checked;
                 if checked {
-                    return scrollable::snap_to(
+                    return iced::widget::operation::snap_to(
                         self.log_scroll_id.clone(),
                         scrollable::RelativeOffset::END,
                     );
@@ -1973,76 +1973,93 @@ fn load_window_icon() -> Option<window::Icon> {
     window::icon::from_rgba(rgba, icon.width as u32, icon.height as u32).ok()
 }
 
-fn async_stream_from_rx<T: Send + 'static>(
-    rx_slot: Arc<Mutex<Option<mpsc::UnboundedReceiver<T>>>>,
-) -> impl iced::futures::Stream<Item = T> {
-    iced::stream::channel(64, move |mut output| async move {
-        let rx = rx_slot.lock().ok().and_then(|mut g| g.take());
-        if let Some(mut rx) = rx {
-            while let Some(item) = rx.recv().await {
-                if iced::futures::SinkExt::send(&mut output, item)
-                    .await
-                    .is_err()
-                {
-                    break;
+/// Receiver a subscription reads from. Its identity is the shared slot, so the
+/// subscription stays the same one for the whole life of the application.
+struct Source<T>(Arc<Mutex<Option<mpsc::UnboundedReceiver<T>>>>);
+
+impl<T> std::hash::Hash for Source<T> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        Arc::as_ptr(&self.0).hash(state);
+    }
+}
+
+fn stream_from_source<T: Send + 'static>(
+    source: &Source<T>,
+) -> impl iced::futures::Stream<Item = T> + use<T> {
+    let rx_slot = Arc::clone(&source.0);
+    iced::stream::channel(
+        64,
+        move |mut output: iced::futures::channel::mpsc::Sender<T>| async move {
+            let rx = rx_slot.lock().ok().and_then(|mut g| g.take());
+            if let Some(mut rx) = rx {
+                while let Some(item) = rx.recv().await {
+                    if iced::futures::SinkExt::send(&mut output, item)
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
                 }
             }
-        }
-        std::future::pending::<()>().await;
-    })
+            std::future::pending::<()>().await;
+        },
+    )
 }
 
 fn unix_signals_stream() -> impl iced::futures::Stream<Item = Message> {
-    iced::stream::channel(4, |mut output| async move {
-        let mut sigterm =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
-        let mut sigint =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).ok();
+    iced::stream::channel(
+        4,
+        |mut output: iced::futures::channel::mpsc::Sender<Message>| async move {
+            let mut sigterm =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+            let mut sigint =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).ok();
 
-        let wait_term = async {
-            if let Some(s) = sigterm.as_mut() {
-                s.recv().await;
-            } else {
-                std::future::pending::<()>().await;
-            }
-        };
-        let wait_int = async {
-            if let Some(s) = sigint.as_mut() {
-                s.recv().await;
-            } else {
-                std::future::pending::<()>().await;
-            }
-        };
+            let wait_term = async {
+                if let Some(s) = sigterm.as_mut() {
+                    s.recv().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            };
+            let wait_int = async {
+                if let Some(s) = sigint.as_mut() {
+                    s.recv().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            };
 
-        tokio::select! {
-            _ = wait_term => {
-                tracing::info!("Segnale SIGTERM ricevuto, arresto in corso...");
-                let _ = iced::futures::SinkExt::send(&mut output, Message::SignalQuit).await;
+            tokio::select! {
+                _ = wait_term => {
+                    tracing::info!("Segnale SIGTERM ricevuto, arresto in corso...");
+                    let _ = iced::futures::SinkExt::send(&mut output, Message::SignalQuit).await;
+                }
+                _ = wait_int => {
+                    tracing::info!("Segnale SIGINT ricevuto, arresto in corso...");
+                    let _ = iced::futures::SinkExt::send(&mut output, Message::SignalQuit).await;
+                }
             }
-            _ = wait_int => {
-                tracing::info!("Segnale SIGINT ricevuto, arresto in corso...");
-                let _ = iced::futures::SinkExt::send(&mut output, Message::SignalQuit).await;
-            }
-        }
 
-        // Second signal forces immediate termination if graceful shutdown stalls.
-        let wait_term2 = async {
-            if let Some(s) = sigterm.as_mut() {
-                s.recv().await;
-            } else {
-                std::future::pending::<()>().await;
+            // Second signal forces immediate termination if graceful shutdown stalls.
+            let wait_term2 = async {
+                if let Some(s) = sigterm.as_mut() {
+                    s.recv().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            };
+            let wait_int2 = async {
+                if let Some(s) = sigint.as_mut() {
+                    s.recv().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            };
+            tokio::select! {
+                _ = wait_term2 => std::process::exit(143),
+                _ = wait_int2 => std::process::exit(130),
             }
-        };
-        let wait_int2 = async {
-            if let Some(s) = sigint.as_mut() {
-                s.recv().await;
-            } else {
-                std::future::pending::<()>().await;
-            }
-        };
-        tokio::select! {
-            _ = wait_term2 => std::process::exit(143),
-            _ = wait_int2 => std::process::exit(130),
-        }
-    })
+        },
+    )
 }

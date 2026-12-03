@@ -1,5 +1,12 @@
 # Changelog
 
+## Non rilasciato
+
+- Interfaccia aggiornata a `iced` 0.14: all'avvio non compare più la finestra vuota "winit window" e la memoria a riposo scende da 34 a 27 MiB.
+- Il cambio pagina passa da circa 250 ms a 10 ms (50 ms per il Log): la finestra viene ridisegnata una volta sola, invece che una volta per ogni area modificata.
+- I percorsi lunghi non escono più dal campo "Directory output" e i simboli di "Dettagli tecnici" e dei menu non compaiono più come rettangoli vuoti.
+- Le crate condivise arrivano da GitHub: non serve più clonare `rust-suite-common` accanto al progetto.
+
 ## [2.0.0] — 2026-11-29 — Riscrittura nativa completa in Rust
 
 ### Architettura e prestazioni

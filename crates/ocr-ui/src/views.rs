@@ -5,17 +5,16 @@ use std::path::PathBuf;
 use iced::widget::{Space, button, column, container, row, scrollable, text};
 use iced::{Alignment, Element, Length, Padding};
 use ocr_core::models::OperationKind;
-use suite_ui::{CssNeuPreset, css_neu_surface};
+use suite_ui::{CssNeuPreset, css_neu_surface, window_root};
 
 use crate::app::{ActiveView, App, BatchFileRow, BatchResultRow, Message};
 use crate::icons::{IconName, IconTone};
 use crate::widgets::{
-    COLOR_ACCENT, COLOR_SURFACE, COLOR_TEXT_MUTED, COLOR_TEXT_PRIMARY, COLOR_TEXT_SECONDARY,
-    RADIUS_MD, SelectOption, chip, field_label, font_mono, font_ui_bold, font_ui_semibold,
-    hairline, inset_text_view, meta_text, nav_button, neu_button, neu_checkbox,
-    neu_compact_text_button, neu_icon_button, neu_select, neu_text_input, panel, progress_block,
-    scrollbar_style, section_heading, setting_row, status_dot, status_pill,
-    transparent_button_style,
+    COLOR_ACCENT, COLOR_TEXT_MUTED, COLOR_TEXT_PRIMARY, COLOR_TEXT_SECONDARY, RADIUS_MD,
+    SelectOption, chip, field_label, font_mono, font_ui_bold, font_ui_semibold, hairline,
+    inset_text_view, meta_text, nav_button, neu_button, neu_checkbox, neu_compact_text_button,
+    neu_icon_button, neu_select, neu_text_input, panel, progress_block, scrollbar_style,
+    section_heading, setting_row, status_dot, status_pill, transparent_button_style,
 };
 
 pub fn render_root(app: &App) -> Element<'_, Message> {
@@ -36,14 +35,9 @@ pub fn render_root(app: &App) -> Element<'_, Message> {
             .into()
     };
 
-    container(root)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(|_| container::Style {
-            background: Some(iced::Background::Color(COLOR_SURFACE)),
-            ..Default::default()
-        })
-        .into()
+    // The theme already fills the window: a second full-window background would be redrawn in
+    // full for every area that changes.
+    window_root(root).into()
 }
 
 fn nav_items() -> &'static [(ActiveView, &'static str, IconName, &'static str)] {
@@ -150,9 +144,9 @@ fn render_sidebar(app: &App) -> Element<'_, Message> {
     container(
         column![
             brand,
-            Space::with_height(28.0),
+            Space::new().height(28.0),
             nav_col,
-            Space::with_height(Length::Fill),
+            Space::new().height(Length::Fill),
             bottom_row,
         ]
         .width(Length::Fill)
@@ -211,9 +205,9 @@ fn render_compact_topbar(app: &App, narrow: bool) -> Element<'_, Message> {
     let bar = container(
         row![
             brand_mark,
-            Space::with_width(Length::Fill),
+            Space::new().width(Length::Fill),
             nav_row,
-            Space::with_width(Length::Fill),
+            Space::new().width(Length::Fill),
             quit_btn,
         ]
         .align_y(Alignment::Center)
@@ -320,7 +314,7 @@ fn render_workspace(app: &App, compact: bool, narrow: bool) -> Element<'_, Messa
 
     if app.notice.visible {
         page_col = page_col.push(render_notice(app));
-        page_col = page_col.push(Space::with_height(24.0));
+        page_col = page_col.push(Space::new().height(24.0));
     }
 
     let view_body = match app.view {
@@ -509,9 +503,9 @@ fn render_ocr_view(app: &App, narrow: bool) -> Element<'_, Message> {
     let file_panel = panel(
         column![
             field_label("Documento"),
-            Space::with_height(9.0),
+            Space::new().height(9.0),
             file_row,
-            Space::with_height(18.0),
+            Space::new().height(18.0),
             action_row,
         ]
         .width(Length::Fill),
@@ -606,7 +600,7 @@ fn render_ocr_view(app: &App, narrow: bool) -> Element<'_, Message> {
     let result_panel = panel(
         column![
             result_toolbar,
-            Space::with_height(14.0),
+            Space::new().height(14.0),
             inset_text_view(shown_text, 13, COLOR_TEXT_PRIMARY, 1.65, result_h, None),
         ]
         .width(Length::Fill),
@@ -615,9 +609,9 @@ fn render_ocr_view(app: &App, narrow: bool) -> Element<'_, Message> {
 
     let mut col = column![
         heading,
-        Space::with_height(22.0),
+        Space::new().height(22.0),
         file_panel,
-        Space::with_height(26.0),
+        Space::new().height(26.0),
     ]
     .width(Length::Fill);
 
@@ -628,7 +622,7 @@ fn render_ocr_view(app: &App, narrow: bool) -> Element<'_, Message> {
                 app.single_progress.text.clone(),
                 app.single_progress.value,
             ))
-            .push(Space::with_height(26.0));
+            .push(Space::new().height(26.0));
     }
 
     col.push(result_panel).into()
@@ -742,9 +736,9 @@ fn render_batch_view(app: &App, narrow: bool) -> Element<'_, Message> {
     let queue_panel = panel(
         column![
             queue_toolbar,
-            Space::with_height(14.0),
+            Space::new().height(14.0),
             queue_box,
-            Space::with_height(18.0),
+            Space::new().height(18.0),
             batch_actions,
         ]
         .width(Length::Fill),
@@ -788,9 +782,9 @@ fn render_batch_view(app: &App, narrow: bool) -> Element<'_, Message> {
     let results_panel = panel(
         column![
             field_label("Risultati batch"),
-            Space::with_height(3.0),
+            Space::new().height(3.0),
             meta_text("Ogni risultato resta associato al file sorgente."),
-            Space::with_height(14.0),
+            Space::new().height(14.0),
             results_box,
         ]
         .width(Length::Fill),
@@ -799,9 +793,9 @@ fn render_batch_view(app: &App, narrow: bool) -> Element<'_, Message> {
 
     let mut col = column![
         heading,
-        Space::with_height(22.0),
+        Space::new().height(22.0),
         queue_panel,
-        Space::with_height(26.0),
+        Space::new().height(26.0),
     ]
     .width(Length::Fill);
 
@@ -812,7 +806,7 @@ fn render_batch_view(app: &App, narrow: bool) -> Element<'_, Message> {
                 app.batch_progress.text.clone(),
                 app.batch_progress.value,
             ))
-            .push(Space::with_height(26.0));
+            .push(Space::new().height(26.0));
     }
 
     col.push(results_panel).into()
@@ -924,7 +918,7 @@ fn render_logs_view(app: &App, narrow: bool) -> Element<'_, Message> {
             app.log_auto_scroll,
             Message::SetLogAutoScroll
         ),
-        Space::with_width(Length::Fill),
+        Space::new().width(Length::Fill),
         neu_icon_button(
             &app.icons,
             IconName::Copy,
@@ -941,7 +935,7 @@ fn render_logs_view(app: &App, narrow: bool) -> Element<'_, Message> {
     let log_panel = panel(
         column![
             toolbar,
-            Space::with_height(14.0),
+            Space::new().height(14.0),
             inset_text_view(
                 app.log_text.clone(),
                 12,
@@ -955,7 +949,7 @@ fn render_logs_view(app: &App, narrow: bool) -> Element<'_, Message> {
         narrow,
     );
 
-    column![heading, Space::with_height(22.0), log_panel]
+    column![heading, Space::new().height(22.0), log_panel]
         .width(Length::Fill)
         .into()
 }
@@ -1055,9 +1049,9 @@ fn render_settings_view(app: &App, compact: bool, narrow: bool) -> Element<'_, M
     let backend_panel = panel(
         column![
             backend_header,
-            Space::with_height(14.0),
+            Space::new().height(14.0),
             info_col,
-            Space::with_height(18.0),
+            Space::new().height(18.0),
             backend_btns,
         ]
         .width(Length::Fill),
@@ -1090,7 +1084,7 @@ fn render_settings_view(app: &App, compact: bool, narrow: bool) -> Element<'_, M
                 true,
                 Message::FormTogglePreprocessing,
             ),
-            Space::with_height(16.0),
+            Space::new().height(16.0),
             setting_row(
                 "Carica modello all'avvio",
                 "Se disattivato, l'interfaccia parte senza occupare RAM/VRAM e carica il modello al primo OCR.",
@@ -1098,35 +1092,35 @@ fn render_settings_view(app: &App, compact: bool, narrow: bool) -> Element<'_, M
                 true,
                 Message::FormToggleLoadAtStartup,
             ),
-            Space::with_height(20.0),
+            Space::new().height(20.0),
             field_label("Scarica modello dopo inattività"),
-            Space::with_height(9.0),
+            Space::new().height(9.0),
             neu_select(
                 &app.auto_unload_options,
                 selected_unload,
                 true,
                 |opt: SelectOption<u32>| Message::FormSelectAutoUnload(opt.value),
             ),
-            Space::with_height(8.0),
+            Space::new().height(8.0),
             text("Il timer parte quando il backend torna inattivo; un nuovo OCR ricarica automaticamente il modello.")
                 .size(11)
                 .color(COLOR_TEXT_MUTED),
-            Space::with_height(20.0),
+            Space::new().height(20.0),
             field_label("Contesto llama-server"),
-            Space::with_height(9.0),
+            Space::new().height(9.0),
             neu_select(
                 &app.context_size_options,
                 selected_ctx,
                 true,
                 |opt: SelectOption<u32>| Message::FormSelectContextSize(opt.value),
             ),
-            Space::with_height(8.0),
+            Space::new().height(8.0),
             text("Token riservati da llama-server. Valori più bassi occupano meno memoria GPU; il default di llama.cpp usa il contesto massimo del modello. Si applica al prossimo caricamento del modello.")
                 .size(11)
                 .color(COLOR_TEXT_MUTED),
-            Space::with_height(20.0),
+            Space::new().height(20.0),
             field_label("Directory output"),
-            Space::with_height(9.0),
+            Space::new().height(9.0),
             row![
                 neu_text_input(
                     &app.form.output_dir,
@@ -1146,11 +1140,11 @@ fn render_settings_view(app: &App, compact: bool, narrow: bool) -> Element<'_, M
             .spacing(14)
             .align_y(Alignment::Center)
             .width(Length::Fill),
-            Space::with_height(8.0),
+            Space::new().height(8.0),
             text("I risultati manuali e gli output batch automatici vengono scritti qui. I file esistenti non vengono sovrascritti.")
                 .size(11)
                 .color(COLOR_TEXT_MUTED),
-            Space::with_height(16.0),
+            Space::new().height(16.0),
             setting_row(
                 "Salvataggio automatico batch",
                 "Salva ogni documento completato senza attendere la fine dell'intero batch.",
@@ -1158,16 +1152,16 @@ fn render_settings_view(app: &App, compact: bool, narrow: bool) -> Element<'_, M
                 true,
                 Message::FormToggleBatchAutoSave,
             ),
-            Space::with_height(20.0),
+            Space::new().height(20.0),
             field_label("Formato output batch"),
-            Space::with_height(9.0),
+            Space::new().height(9.0),
             neu_select(
                 &app.batch_format_options,
                 selected_fmt,
                 app.form.batch_auto_save,
                 |opt: SelectOption<String>| Message::FormSelectBatchFormat(opt.value),
             ),
-            Space::with_height(16.0),
+            Space::new().height(16.0),
             setting_row(
                 "Pagine PDF separate nel batch",
                 "Oltre al file combinato, salva un file numerato per ogni pagina PDF.",
@@ -1175,9 +1169,9 @@ fn render_settings_view(app: &App, compact: bool, narrow: bool) -> Element<'_, M
                 app.form.batch_auto_save,
                 Message::FormToggleBatchSavePdfPages,
             ),
-            Space::with_height(20.0),
+            Space::new().height(20.0),
             row![
-                Space::with_width(Length::Fill),
+                Space::new().width(Length::Fill),
                 neu_button(
                     &app.icons,
                     "Salva impostazioni",
@@ -1211,7 +1205,7 @@ fn render_settings_view(app: &App, compact: bool, narrow: bool) -> Element<'_, M
         .into()
     };
 
-    column![heading, Space::with_height(22.0), grid]
+    column![heading, Space::new().height(22.0), grid]
         .width(Length::Fill)
         .into()
 }

@@ -12,6 +12,7 @@ use crate::constants::{
     WINDOW_MIN_WIDTH,
 };
 use crate::errors::OcrError;
+use crate::output_writer::normalize_format;
 
 pub const AUTO_UNLOAD_MIN: u32 = 0;
 pub const AUTO_UNLOAD_MAX: u32 = 1440;
@@ -109,17 +110,6 @@ pub fn validate_output_dir(raw: &str) -> Result<String, OcrError> {
     Ok(path.to_string_lossy().into_owned())
 }
 
-pub fn validate_batch_output_format(raw: &str) -> Result<String, OcrError> {
-    let fmt = raw.trim().to_ascii_lowercase();
-    let fmt = fmt.trim_start_matches('.');
-    match fmt {
-        "txt" | "md" => Ok(fmt.to_string()),
-        _ => Err(OcrError::InvalidValue(
-            "Formato batch supportato: txt oppure md".to_string(),
-        )),
-    }
-}
-
 pub fn validate_int_range(name: &str, value: i64, low: u32, high: u32) -> Result<u32, OcrError> {
     if value < i64::from(low) || value > i64::from(high) {
         return Err(OcrError::InvalidValue(format!(
@@ -155,7 +145,7 @@ impl Settings {
             next.batch_auto_save = v;
         }
         if let Some(ref fmt) = patch.batch_output_format {
-            next.batch_output_format = validate_batch_output_format(fmt)?;
+            next.batch_output_format = normalize_format(fmt)?;
         }
         if let Some(v) = patch.batch_save_pdf_pages {
             next.batch_save_pdf_pages = v;
@@ -250,7 +240,7 @@ impl Settings {
                         "batch_output_format deve essere una stringa".to_string(),
                     )
                 })
-                .and_then(validate_batch_output_format)
+                .and_then(normalize_format)
             {
                 Ok(fmt) => loaded.batch_output_format = fmt,
                 Err(err) => tracing::warn!(

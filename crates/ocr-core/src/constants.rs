@@ -5,14 +5,12 @@ use std::path::{Path, PathBuf};
 use suite_platform::XdgPaths;
 
 pub const APP_NAME: &str = "GLM OCR";
-pub const APP_VERSION: &str = "2.0.0";
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const APP_ID: &str = "com.glm-ocr.app";
 pub const APP_SLUG: &str = "glm-ocr";
-pub const APP_DESCRIPTION: &str = "Riconoscimento ottico con motore GLM-OCR (llama.cpp + SYCL)";
 
-pub const SUPPORTED_IMAGE_EXTENSIONS: &[&str] = &[
-    ".png", ".jpg", ".jpeg", ".bmp", ".tiff", ".tif", ".webp", ".pdf", ".gif",
-];
+pub const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "bmp", "tiff", "tif", "webp", "gif"];
+pub const PDF_EXTENSION: &str = "pdf";
 
 pub const MAX_BATCH_SIZE: usize = 50;
 pub const MAX_IMAGE_SIZE_MB: u64 = 50;
@@ -31,7 +29,7 @@ pub const WINDOW_MIN_WIDTH: u32 = 420;
 pub const WINDOW_MIN_HEIGHT: u32 = 480;
 pub const WINDOW_MAX_DIM: u32 = 16384;
 
-/// Resolved XDG paths matching Python `config/constants.py::AppMeta`.
+/// Resolved XDG paths.
 #[derive(Debug, Clone)]
 pub struct AppPaths {
     pub config_dir: PathBuf,
@@ -56,21 +54,76 @@ impl AppPaths {
             config_dir: xdg.config_dir,
             gguf_model_dir: xdg.cache_dir.join("models").join("gguf"),
             input_cache_dir: xdg.cache_dir.join("inputs"),
-            default_output_dir: home.join("Documents").join("glm-ocr-output"),
+            default_output_dir: documents_dir(&home).join("glm-ocr-output"),
         }
     }
 }
 
-pub fn is_supported_extension(path: &Path) -> bool {
-    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
-        return false;
+/// The user's documents directory, localized by `xdg-user-dirs` (e.g. `~/Documenti`).
+fn documents_dir(home: &Path) -> PathBuf {
+    let config_home = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| home.join(".config"));
+    std::fs::read_to_string(config_home.join("user-dirs.dirs"))
+        .ok()
+        .and_then(|raw| parse_documents_dir(&raw, home))
+        .unwrap_or_else(|| home.join("Documents"))
+}
+
+fn parse_documents_dir(raw: &str, home: &Path) -> Option<PathBuf> {
+    let value = raw
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("XDG_DOCUMENTS_DIR="))
+        .next_back()?
+        .trim()
+        .trim_matches('"');
+    let path = match value.strip_prefix("$HOME") {
+        Some(rest) => home.join(rest.trim_start_matches('/')),
+        None => PathBuf::from(value),
     };
-    let dot_ext = format!(".{}", ext.to_ascii_lowercase());
-    SUPPORTED_IMAGE_EXTENSIONS.contains(&dot_ext.as_str())
+    path.is_absolute().then_some(path)
+}
+
+fn has_extension(path: &Path, expected: &str) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case(expected))
+}
+
+pub fn is_supported_extension(path: &Path) -> bool {
+    is_pdf_path(path) || IMAGE_EXTENSIONS.iter().any(|ext| has_extension(path, ext))
 }
 
 pub fn is_pdf_path(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+    has_extension(path, PDF_EXTENSION)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn documents_dir_follows_user_dirs() {
+        let home = Path::new("/home/u");
+        let parse = |raw| parse_documents_dir(raw, home);
+        assert_eq!(
+            parse("# c\nXDG_DOCUMENTS_DIR=\"$HOME/Documenti\"\n"),
+            Some(PathBuf::from("/home/u/Documenti"))
+        );
+        assert_eq!(
+            parse("XDG_DOCUMENTS_DIR=\"/mnt/docs\""),
+            Some(PathBuf::from("/mnt/docs"))
+        );
+        assert_eq!(parse("XDG_DOCUMENTS_DIR=\"rel\""), None);
+        assert_eq!(parse("XDG_MUSIC_DIR=\"$HOME/Musica\""), None);
+    }
+
+    #[test]
+    fn supported_extensions_ignore_case() {
+        assert!(is_supported_extension(Path::new("a.PDF")));
+        assert!(is_supported_extension(Path::new("a.Tiff")));
+        assert!(!is_supported_extension(Path::new("a.txt")));
+        assert!(!is_supported_extension(Path::new("pdf")));
+    }
 }

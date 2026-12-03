@@ -1,4 +1,4 @@
-//! Central application controller and operation coordinator matching `core/app_controller.py`.
+//! Central application controller and operation coordinator.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::cancellation::CancellationToken;
 use crate::constants::is_pdf_path;
-use crate::engine::{HardwareDetector, HardwareProbe, OcrEngine};
+use crate::engine::{HardwareDetector, HardwareProbe, OcrEngine, catch_panics};
 use crate::errors::OcrError;
 use crate::events::{AppEvent, EventBus};
 use crate::models::{BatchOcrJob, OcrMode, OperationKind};
@@ -153,10 +153,6 @@ impl AppController {
         self.engine.is_initialized()
     }
 
-    pub fn active_batch_id(&self) -> Option<String> {
-        self.process_manager.active_job_id()
-    }
-
     pub fn is_initialized(&self) -> bool {
         self.state.lock().map(|s| s.initialized).unwrap_or(false)
     }
@@ -190,11 +186,7 @@ impl AppController {
             return Ok(false);
         }
         let this = Arc::clone(self);
-        self.start_hardware_worker(
-            "backend-init-worker",
-            move || this.initialize(),
-            |bus, error| bus.emit(AppEvent::BackendInitializationFailed { error }),
-        )
+        self.start_hardware_worker("backend-init-worker", move || this.initialize())
     }
 
     pub fn request_hardware_refresh(self: &Arc<Self>) -> Result<bool, OcrError> {
@@ -203,29 +195,15 @@ impl AppController {
             return Err(OcrError::busy(op.as_str()));
         }
         let detector = Arc::clone(&self.hardware_detector);
-        let started = self.start_hardware_worker(
-            "hardware-refresh-worker",
-            move || {
-                detector.detect(true);
-                Ok(())
-            },
-            |bus, error| bus.emit(AppEvent::HardwareRefreshFailed { error }),
-        )?;
-        if started {
-            self.bus.emit(AppEvent::HardwareRefreshStarted);
-        }
-        Ok(started)
+        self.start_hardware_worker("hardware-refresh-worker", move || {
+            detector.detect(true);
+            Ok(())
+        })
     }
 
-    fn start_hardware_worker<F, E>(
-        &self,
-        name: &'static str,
-        task: F,
-        emit_failure: E,
-    ) -> Result<bool, OcrError>
+    fn start_hardware_worker<F>(&self, name: &'static str, task: F) -> Result<bool, OcrError>
     where
         F: FnOnce() -> Result<(), OcrError> + Send + 'static,
-        E: FnOnce(&EventBus, String) + Send + 'static,
     {
         let prev_handle: Option<JoinHandle<()>>;
         {
@@ -251,7 +229,7 @@ impl AppController {
         let handle = thread::Builder::new()
             .name(name.to_string())
             .spawn(move || {
-                let res = task();
+                let res = catch_panics(task);
                 let shutting_down = if let Ok(mut guard) = state.lock() {
                     guard.hardware_worker_active = false;
                     guard.shutdown_started
@@ -261,7 +239,9 @@ impl AppController {
                 if let Err(err) = res {
                     tracing::error!("Hardware worker {name} fallito: {err}");
                     if !shutting_down {
-                        emit_failure(&bus, err.to_string());
+                        bus.emit(AppEvent::BackendInitializationFailed {
+                            error: err.to_string(),
+                        });
                     }
                 }
             });
@@ -334,10 +314,11 @@ impl AppController {
 
     fn run_model_load(self: &Arc<Self>, token: CancellationToken) {
         let mut succeeded = false;
-        let outcome = self
-            .engine
-            .initialize(Some(&token))
-            .and_then(|()| token.check());
+        let outcome = self.engine.initialize(Some(&token)).and_then(|()| {
+            // Cancelled right after the backend was installed: release it, otherwise
+            // the UI would report "cancelled" while llama-server keeps the GPU memory.
+            token.check().inspect_err(|_| self.engine.shutdown())
+        });
         match outcome {
             Ok(()) => {
                 self.bus.emit(AppEvent::ModelLoaded);
@@ -597,7 +578,7 @@ impl AppController {
         let tok_worker = token.clone();
 
         let spawned = thread::Builder::new()
-            .name(format!("ocr-worker-{}", &task_id[..task_id.len().min(12)]))
+            .name("ocr-worker".to_string())
             .spawn(move || {
                 let is_pdf = is_pdf_path(&image_path);
                 bus.emit(AppEvent::OcrStarted {
@@ -623,8 +604,8 @@ impl AppController {
                         image_path,
                         text: result.text,
                         pages: result.pages,
+                        issues: result.issues,
                         time_ms: result.processing_time_ms,
-                        is_pdf,
                     }),
                     Err(OcrError::OperationCancelled) => bus.emit(AppEvent::OcrCancelled {
                         mode: OcrMode::Single,

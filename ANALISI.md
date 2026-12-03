@@ -1,15 +1,17 @@
-# ANALISI — GLM OCR (audit completo, 2026-11-20)
+# ANALISI — GLM OCR 2.0.0 Rust (audit completo, 2026-12-03)
 
-> Solo analisi: nessun file del progetto è stato modificato (questo report è l'unica aggiunta).
-> Legenda delle prove: **[ESEGUITO]** verificato eseguendo comandi · **[CODICE]** verificato leggendo il codice · **[SOSPETTO]** ipotesi non dimostrata.
+> Commit analizzato: `52a7f83`. Solo analisi: l'unico file modificato è questo report. Sostituisce l'audit del 2026-11-20 sulla versione Python, che resta in git.
+> Prove: **[ESEGUITO]** riprodotto o misurato · **[CODICE]** verificato leggendo il codice · **[SOSPETTO]** ipotesi non dimostrata.
+
+> **Stato (2.0.1, 2026-12-03):** il piano è stato eseguito per intero. Restano aperti solo i punti elencati in `ROADMAP.md` e i residui locali di B11, non cancellati. Note: A3, il contesto di default resta quello di llama.cpp; A5, su Wayland è stato tolto il suggerimento; B8, effetto confermato ("1,356,80" al posto di "1.356,80") e corretto; M11, gli avvisi residui dipendono da iced e zbus.
 
 ## Riassunto in 5 righe
 
-1. Il cuore dell'app (controller, cancellazione, processo `llama-server` posseduto dall'app, scritture atomiche) è solido. I 209 test passano e l'app si avvia: **va tenuta e sistemata, non riscritta**.
-2. I problemi che contano davvero sono pochi: **Pillow bloccato a `<13` con 42 vulnerabilità note**, un **crash all'avvio con `settings.json` malformato** (il README sostiene il contrario) e un **lock che può bloccare la GUI o la chiusura** durante il caricamento del modello.
-3. La documentazione contraddice il codice sul **prompt di produzione**: il codice usa `Text Recognition:`, mentre DECISION/README/ROADMAP dicono che resta `OCR`. Anche i metadati dei benchmark sono falsi (contesto 16K mai applicato).
-4. Rimangono molti residui delle generazioni precedenti: API mai chiamate, costanti duplicate, logica multi-device/fallback in un'app solo SYCL, un'impostazione "lingua" finta e una "confidenza" sempre vuota.
-5. Il tooling di benchmark (~5.500 righe, ~30% dei test) supera il core e vive dentro `tests/`. Una ventina di test controllano stringhe nel sorgente invece del comportamento. Va ridimensionato per ultimo.
+1. Il progetto **va tenuto e sistemato, non riscritto**: l'architettura a 4 crate è sana, build/clippy/fmt/test passano e l'OCR reale su GPU SYCL funziona.
+2. I problemi gravi sono cinque, tutti circoscritti: **crash con certi nomi di file accentati**, **blocco infinito su PDF malformati**, **due istanze contemporanee che esauriscono la RAM**, **testo troncato senza avviso** e **drag & drop che non può funzionare su Wayland**.
+3. Le immagini vengono caricate in modo fragile: trasparenza resa nera (OCR sbagliato senza errori), estensione errata rifiutata, TIFF multipagina letti solo alla prima pagina.
+4. I test sono passati da 209 (Python) a **24**: la UI e il ciclo di vita di `llama-server` non ne hanno nessuno. Nessuno dei bug gravi era coperto.
+5. Restano un `PKGBUILD` che **non compila**, `ROADMAP`/`STRATEGIC_REVIEW` fermi alla versione Python e un po' di codice morto. Nessun segreto in git e nessuna vulnerabilità nelle dipendenze (solo avvisi).
 
 ---
 
@@ -17,26 +19,32 @@
 
 | Voce | Dettaglio |
 |---|---|
-| Scopo | OCR desktop locale per Linux (immagini, PDF, batch, clipboard) con il modello GLM-OCR (GGUF) servito da un `llama-server` compilato con SYCL (GPU Intel). |
-| Stack | Python ≥3.12, PySide6/Qt WebEngine + QWebChannel, frontend HTML/CSS/JS vanilla, Pillow, NumPy, PyMuPDF, huggingface_hub; llama.cpp pinnato e compilato da `install.sh` con oneAPI. |
-| Struttura | `config/` (costanti, settings), `core/` (controller, motore, backend llama, output, eventi), `ui/` (bridge Qt + `ui/web/`), `tests/` (unit + UI + **benchmark**), `install.sh`, `PKGBUILD`. |
-| Dimensioni | ~18.700 righe tracciate; `core/`+`ui/`+`config/`+`main.py` ≈ 6.000, `tests/benchmark/` ≈ 5.500. |
-| Avvio | `./install.sh` poi `.venv/bin/python main.py`. |
+| Scopo | OCR desktop locale (immagini, PDF, batch, clipboard) con GLM-OCR GGUF servito da un `llama-server` SYCL (GPU Intel). |
+| Stack | Rust edition 2024, iced 0.14 + tiny-skia, reqwest/tokio, Poppler CLI, crate condivise `rust-suite-common` (pin su git rev). |
+| Struttura | `ocr-core` (dominio), `ocr-image` (immagini/PDF), `ocr-runtime` (llama-server, modelli, HTTP), `ocr-ui` (iced). ~10.600 righe Rust (test compresi). |
+| Avvio | `./install.sh`, poi `glm-ocr`. |
 
-### Cosa ho provato davvero [ESEGUITO]
+### Cosa ho provato [ESEGUITO]
 
 | Prova | Esito |
 |---|---|
-| `pip install -r requirements.txt -r requirements-dev.txt` in un venv pulito (Python 3.14.10, venv temporaneo fuori dal repo) | ✅ OK. Versioni risolte: PySide6 6.12.0, Pillow 12.3.0, NumPy 2.5.5, PyMuPDF 1.28.2, huggingface_hub 1.33.0, pytest 8.4.2. `pip check`: nessun conflitto. |
-| `python -m compileall -q main.py config core ui tests` | ✅ OK |
-| `pytest` (con `QT_QPA_PLATFORM=offscreen`) | ✅ **209 passed in 3.19s**, nessuno skip. Unico rumore: `Release of profile requested but WebEnginePage still not deleted` ×3 (teardown nei test WebEngine). |
-| `pip-audit -r requirements.txt` | ❌ **42 advisory su Pillow 12.3.0**, tutte corrette in 13.0.0, che però il vincolo `<13` esclude. |
-| Avvio reale `main.py` (Wayland, config/cache XDG isolate) | ✅ La UI si carica ("GLM OCR UI pronta"). Senza `llama-server` il caricamento del modello fallisce con un messaggio chiaro: "llama-server SYCL non trovato. Esegui install.sh." (comportamento atteso). Con SIGTERM la chiusura è pulita ("Segnale 15 ricevuto"). |
-| Avvio in `offscreen` + SIGINT/SIGTERM | ⚠️ Core dump (SIGTRAP, rc 133). Si **riproduce anche con uno script minimo** QApplication + QWebEngineView senza codice del progetto, ma **non** su Wayland. È un artefatto di Qt WebEngine in modalità offscreen, non un bug del progetto. |
-| Settings malformati (`[]`, tipi sbagliati) | ❌ Crash e valori non validati (vedi A2). |
-| Scansione segreti nella cronologia git (154 commit, tutti i rami) | ✅ Nessun segreto, token o chiave trovato. |
+| `cargo fmt --check` · `clippy --workspace --all-targets --locked -D warnings` | ✅ puliti |
+| `cargo test --workspace --locked` | ✅ 24 passati (11 core, 5 image, 5 runtime, 3 integrazione, **0 UI**) |
+| `cargo build --release --locked --bin glm-ocr` | ✅ 14,7 MB |
+| CI GitHub su `main` | ✅ verde |
+| Avvio reale su Wayland, config isolata | ✅ "UI pronta", SIGTERM ricevuto. Chiusura completa **non** verificata (vedi sotto) |
+| OCR reale via `LlamaServerBackend`, contesto 16384 | ✅ testo corretto. Avvio server 40,7 s la prima volta, 6,6 s la seconda; `shutdown` pulito |
+| Pagina A4 bianca a 150 DPI | ⚠️ 56 s, e restituisce `` ```markdown ``` `` invece di testo vuoto |
+| Due istanze insieme, contesto di default | ❌ **OOM di sistema** (A3) |
+| `makepkg` con il `PKGBUILD` (in una cartella temporanea) | ❌ errore di link (M5) |
+| `cargo audit` (502 crate) | ✅ 0 vulnerabilità · ⚠️ 9 avvisi (M11) |
+| `cargo machete` | ⚠️ 4 dipendenze inutilizzate (B2) |
+| Segreti nella storia git (191 commit) | ✅ nessuno |
+| `bash -n install.sh PKGBUILD` | ✅ |
 
-**Cosa NON ho eseguito:** `install.sh`, perché compila llama.cpp con oneAPI, scarica GB di modelli e scrive in `~/.local/share`. Quindi non ho verificato inferenza reale, build SYCL o benchmark hardware. oneAPI è presente (`/opt/intel/oneapi/setvars.sh`), `llama-server` no.
+> **Incidente durante l'audit.** Il test a due istanze ha esaurito la memoria: alle 18:45:56 il kernel ha ucciso un `llama-server` e systemd ha chiuso lo scope di questo agente T3. Subito prima, le mie compilazioni avevano riempito `/tmp` (tmpfs). Ho eliminato i file di build e non sono rimasti processi. Non ho ripetuto il test.
+
+**Non eseguito:** `install.sh` (scrive nella tua installazione e può compilare llama.cpp), i clic nella UI, il download reale dei modelli, il consumo di **una sola** istanza con contesto di default.
 
 ---
 
@@ -44,144 +52,94 @@
 
 ### Gravità ALTA
 
-**A1. Pillow bloccato su una versione vulnerabile** [ESEGUITO]
-- `requirements.txt:3`: `Pillow>=10.0.0,<13`.
-- pip-audit trova 42 advisory su 12.3.0 (l'ultima ammessa), tutte risolte in 13.0.0. L'app decodifica immagini arbitrarie da file, drag&drop e clipboard (`core/image_utils.py:18-26`), quindi è esattamente la superficie interessata.
-- **Correzione:** `Pillow>=13.0.0,<14`, poi rilanciare la suite. Valutare anche un lock file o `pip-audit` in CI.
+**A1. Crash dell'app con nomi di file accentati** [ESEGUITO]
+- `crates/ocr-core/src/controller.rs:600`: `&task_id[..task_id.len().min(12)]` taglia per byte. Se il 12° byte cade dentro un carattere non ASCII, panic. Riprodotto con `scansione12è.png`: `end byte index 12 is not a char boundary`.
+- In release `panic = "abort"` (`Cargo.toml`): muore tutta l'app e il server con lei.
+- **Correzione:** nome thread fisso (`"ocr-worker"`) e test con nomi Unicode.
 
-**A2. `settings.json` malformato manda in crash l'avvio; tipi non validati** [ESEGUITO]
-- `config/settings.py:115`: `data.items()` su un JSON che non è un oggetto (es. `[]`) solleva `AttributeError`. L'eccezione non è nella lista catturata a `:153`, quindi `main()` muore prima di creare la finestra. Il README ("Malformed or older settings files are migrated or replaced by safe defaults rather than crashing startup") è falso per questo caso.
-- `:146`: `cls(**filtered)` accetta qualsiasi tipo. Verificato: `window_width="big"`, `output_dir=5` e `preprocessing_enabled="no"` vengono tutti caricati. Il primo rompe `window.resize()` in `main.py:120`. L'ultimo vale `True`, quindi il preprocessing resta **attivo**.
-- **Correzione:** validare che `data` sia un `dict` e fare una coercizione o validazione per campo (`int` con range, `bool` stretto, `str`). In caso di errore, ripiegare sul default del singolo campo. Aggiungere test.
+**A2. Un PDF malformato blocca l'OCR per sempre** [ESEGUITO]
+- `crates/ocr-image/src/pdf.rs:146-154`: legge tutto `stdout` e solo dopo `stderr`. Oltre ~64 KB di errori `pdftoppm` si ferma in scrittura e l'app in lettura. Un PDF da 5.000 operatori invalidi (251 KB di stderr) resta fermo oltre 20 s; `pdftoppm` da solo impiega 0,06 s. Nel batch la coda si ferma finché non si annulla.
+- Anche `inspect_pdf` (`pdf.rs:22`) usa `output()` senza timeout né annullamento, e può bloccare la chiusura [CODICE].
+- **Correzione:** leggere stderr in un thread (o `-q` + stderr limitato), aggiungere timeout e annullamento a entrambi i comandi.
 
-**A3. Prompt di produzione: codice e documentazione si contraddicono** [CODICE]
-- Il codice usa `Text Recognition:` (`core/llama_ocr_api.py:33`) con il commento "The canonical real-world benchmark selected the official text-recognition prompt" (`:26`).
-- Invece `tests/benchmark/DECISION.md:3` dice "keep `OCR` as the default prompt", `tests/benchmark/README.md:153` dice "The production default remains `OCR` until labelled real-world evidence is reviewed", e `ROADMAP.md:59` ha **non spuntato** "Run and review the canonical labelled real-world suite before changing the production default".
-- I runner scrivono nei risultati `"production_default_prompt": PROMPT_LEGACY_OCR` (`tests/benchmark/run_prompt_benchmark.py:266`, `tests/benchmark/benchmark_prompt_quality.py:697`), cioè un metadato falso.
-- Quindi o il cambio (PR #42) ha saltato il gate che il progetto stesso si è dato, o la documentazione non è stata aggiornata. Non è possibile capire dal repo quale delle due.
-- **Correzione:** decidere la verità (domanda per te: la suite reale è stata eseguita?), poi allineare DECISION, README del benchmark, ROADMAP e CHANGELOG, e leggere il prompt reale dai metadati del benchmark (`llama_ocr_api.OCR_PROMPT`).
+**A3. Nessun blocco di istanza unica: due avvii esauriscono la RAM** [ESEGUITO]
+- `crates/ocr-ui/src/main.rs:17`: nessun controllo. Chiudere la finestra lascia l'app nel tray (`app.rs:528`), quindi riaprirla dal menu avvia **una seconda app con un secondo `llama-server`**. Con 15 GB di RAM: `gpu_active` 11,4 GB, OOM globale.
+- Le due istanze condividono anche settings e log.
+- **Correzione:** `suite_platform::FileLock` (già dipendenza di `ocr-ui`, oggi inutilizzata) e, alla seconda apertura, riportare in primo piano la prima (D-Bus).
+- Aggravante: il contesto di default è quello massimo del modello (`settings.rs:46`, `llama_context_size: 0`). Che una sola istanza possa saturare la memoria è [SOSPETTO]; con 16384 non sono mai sceso sotto 6,6 GB disponibili. Valutare un default 16384.
+
+**A4. Testo troncato senza avviso** [ESEGUITO]
+- `crates/ocr-runtime/src/llama_ocr_api.rs:224-237`: `finish_reason` non viene letto. Una risposta con `"length"` (limite `LLAMA_MAX_TOKENS` = 4096, o contesto piccolo) torna come successo. Pagine dense o tabelle perdono la coda e l'utente salva un risultato incompleto.
+- Con contesto 4096 (proposto nelle impostazioni, `app.rs:1904`) una pagina A4 da ~2.800 token di prompt lascia ~1.300 token di testo.
+- **Correzione:** propagare `truncated` fino alla UI (avviso e marcatura nel batch), togliere o segnalare l'opzione 4096.
+
+**A5. Drag & drop rotto** [CODICE]
+- **Su Wayland, piattaforma principale, non può funzionare**: winit 0.30.13 emette `DroppedFile` solo nel backend X11 (`x11/event_processor.rs:547`), il backend Wayland non lo implementa. La UI però invita a trascinare i file (`views.rs:461`, `:655`) e il CHANGELOG 2.0.0 lo dichiara. Regressione rispetto alla versione QML.
+- **Su X11** arriva un evento per file (`app.rs:463`) e ogni evento sostituisce la selezione (`app.rs:1495`): trascinando più file ne resta solo l'ultimo.
+- **Correzione:** accumulare i drop ravvicinati; per Wayland togliere i suggerimenti finché winit non lo supporta, o provare XWayland.
 
 ### Gravità MEDIA
 
-**M1. Lock tenuto per tutto il caricamento: possibile GUI bloccata e chiusura bloccata** [CODICE, non riprodotto: serve hardware/download]
-- `core/ocr_engine.py:66-99`: `initialize()` tiene `_lifecycle_lock` per tutta la durata di `backend.initialize()`, cioè download dei GGUF più fino a 90 s di avvio server. Le proprietà `is_initialized`, `device` e `backend` (`:38-50`) prendono lo stesso lock.
-- Conseguenza 1: `AppController.check_idle_model_unload` (`core/app_controller.py:550`) valuta `not self.model_ready` **prima** di `self.operation != OP_IDLE`. Con l'auto-unload attivo, il timer Qt (ogni 30 s, `ui/web_bridge.py:55-58`) può bloccare il thread GUI per tutto il caricamento.
-- Conseguenza 2: il download (`core/llama_models.py:85`) non è annullabile. Chiudendo l'app al primo avvio durante il download, `shutdown()` aspetta 15 s il thread e poi `engine.shutdown()` resta bloccato sul lock fino alla fine del download (GB).
-- **Correzione:** stato `initialized` letto senza il lock di lifecycle (flag atomico o lock dedicato e breve), invertire l'ordine del check idle, download annullabile o almeno non sotto lock.
+**M1. PNG trasparenti letti come neri** [ESEGUITO] — `crates/ocr-image/src/image_utils.rs:49`: `into_rgb8()` scarta l'alfa. Testo nero su trasparente nero: l'OCR reale ha restituito `"d."` invece di due righe, senza errori. Tocca anche gli screenshot incollati. *Correzione:* comporre su bianco.
 
-**M2. Build di llama.cpp dentro il repo non ignorata da git** [ESEGUITO]
-- `install.sh:7` clona e compila in `$SCRIPT_DIR/.cache/llama.cpp`, ma `.gitignore` non contiene `.cache/` (`git check-ignore .cache/llama.cpp/x` non trova nulla). Dopo l'installazione, `git status` si riempie e c'è il rischio di committare per sbaglio l'intero llama.cpp.
-- **Correzione:** aggiungere `.cache/` al `.gitignore`.
+**M2. Formato deciso dall'estensione** [ESEGUITO] — `image_utils.rs:45`: un PNG chiamato `.jpg` viene rifiutato (la versione Python, con PIL, guardava il contenuto). *Correzione:* `ImageReader::with_guessed_format()`.
 
-**M3. Modelli scaricati senza pin di revisione né hash** [CODICE]
-- `core/llama_models.py:85-89`: `hf_hub_download` senza `revision`. La "verifica" (`:20-27`) controlla solo il magic `GGUF` e una dimensione minima. Se il repo HF cambia, l'app scarica silenziosamente un modello diverso. Il README parla di "downloads/verifies".
-- **Correzione:** `revision=<commit sha>` e confronto SHA-256 dei due file.
+**M3. TIFF multipagina e GIF: solo il primo fotogramma** [CODICE] — `image_utils.rs:45`. Le scansioni multipagina in TIFF perdono le altre pagine senza avviso. *Correzione:* leggere tutte le pagine o almeno avvisare. L'orientamento EXIF è ignorato (confermato), ma nel mio test il modello ha letto comunque il testo ruotato: priorità bassa.
 
-**M4. Benchmark: override del contesto 16K che non fa nulla e metadati falsi** [CODICE]
-- `tests/benchmark/run_pipeline_benchmark.py:294-297` imposta `llama_backend.CONTEXT_SIZE = 16384` (monkey-patch di un globale di modulo). `LlamaServerBackend._start_server` (`core/llama_backend.py:195-211`) però non legge mai `CONTEXT_SIZE`, quindi il server parte con i default. I risultati dichiarano comunque `"context_size": 16384` (`:386`) e il log dice "fresh llama-server ctx=16384" (`:336`).
-- **Correzione:** passare il profilo runtime tramite `tests/benchmark/runtime_backend.py` (che supporta gli argomenti CLI), oppure eliminare il runner pipeline se superato dalla suite v2.
+**M4. Il traffico verso `127.0.0.1` passa dal proxy di sistema** [ESEGUITO] — `llama_ocr_api.rs:149`, `llama_backend.rs:123`: manca `.no_proxy()`. Con `http_proxy` impostato, il proxy ha ricevuto la richiesta con il documento: OCR rotto e documenti che escono dal PC. Oggi non hai un proxy configurato. *Correzione:* `.no_proxy()` sui client locali, non su quello dei modelli.
 
-**M5. Due modi diversi di ricostruire le pagine PDF** [CODICE]
-- OCR singolo: pagine raccolte dagli eventi `pdf_page_completed` (`core/output_workflow.py:128-178`).
-- Batch: il testo combinato viene ri-parsato cercando righe `--- Pagina N ---` (`core/output_workflow.py:348-354` → `core/output_writer.py:445-468`). Se il testo OCR contiene una riga del genere, il salvataggio per pagine fallisce o divide male. Il formato combinato è costruito due volte (`core/llama_ocr_api.py:249-251` e `core/output_workflow.py:163-170`).
-- **Correzione:** `ocr_pdf` restituisce la lista delle pagine (es. `OCRResult.pages`) e entrambi i percorsi la usano. Eliminare `split_combined_pdf_text`.
+**M5. Il `PKGBUILD` non compila** [ESEGUITO] — `PKGBUILD:25`: `undefined reference to ring_core_0_17_14__…` (conflitto tipico tra l'LTO di makepkg e `ring`; causa [SOSPETTO], errore certo). *Correzione:* `options=(!lto)` e riprovare, oppure eliminarlo. Inoltre `bash -n` in CI non può accorgersene.
 
-**M6. Rilevamento SYCL euristico: possibili falsi positivi** [CODICE; falso positivo = SOSPETTO]
-- `core/llama_gpu_detect.py:153-171` e `:68-116`: se `--list-devices` non mostra `SYCLn:`, il dispositivo è comunque dichiarato disponibile quando `libze_loader` esiste, `lspci` vede una GPU Intel e `--help`/`ldd` contengono parole come `dpc++` o `libsycl`. Il caso tipico è il runtime presente ma nessun device utilizzabile. Il server poi fallisce dopo fino a 90 s con un errore meno chiaro. Ogni rilevamento lancia fino a 5 sottoprocessi.
-- **Correzione:** unica fonte di verità `llama-server --list-devices` (la stessa usata da `install.sh:95-107`).
+**M6. `install.sh` non verifica la revisione di llama.cpp** [CODICE] — `install.sh:117`: riusa qualunque `llama-server` SYCL funzionante. Cambiare `LLAMA_CPP_COMMIT` non ricompila nulla; il README dice "reuses or compiles the pinned revision". *Correzione:* file `.llama-commit` accanto al binario, da confrontare.
 
-**M7. PKGBUILD: un secondo percorso d'installazione non documentato e incoerente** [CODICE + `pacman -Ss`]
-- `PKGBUILD:9-20`: dipende da `llama-cpp`/`ggml-sycl` di sistema (0.9.0 nei repo), non dal commit pinnato da `install.sh:11`. Il sorgente è `git+…` di HEAD senza pin, con `sha256sums=SKIP`. Installato in `/usr/share/glm-ocr`, `find_llama_server` (`core/llama_gpu_detect.py:40-47`) ripiega su `shutil.which`.
-- Versioni incoerenti: `pkgver=1.0.0`, `AppMeta.VERSION="1.0.0"` (`config/constants.py:33`), `CHANGELOG.md:47` → `1.0.1`. Il README non menziona il PKGBUILD.
-- **Correzione:** decidere se è supportato. Se sì: pin a tag/commit, versione unica, documentazione. Se no: rimuoverlo insieme al suo test (`tests/test_core/test_packaging.py`).
+**M7. Ricerca di `llama-server` rischiosa** [CODICE] — `crates/ocr-runtime/src/llama_gpu_detect.rs:70-72`: esegue `./bin/llama-server` o `./.venv/bin/llama-server` dalla **directory corrente**. `:55`: una vecchia copia in `~/.local/share` ha precedenza su quella installata. Il commento `:32-38` non descrive l'ordine reale. *Correzione:* override → accanto all'eseguibile → PATH.
 
-**M8. Codice morto e API "di compatibilità" mai usate** [CODICE, verificato con grep su `core/ ui/ main.py tests/`]
-- `core/app_controller.py`: `run_ocr` (:560), `unload_model_sync` (:469) mai chiamati. `load_model_sync` (:391), `switch_device` (:650) e `cancel_batch` (:641) solo nei test. `get_available_devices` (:647), `subscribe` (:746), `save_single_result`/`save_single_pdf_pages` sincroni (:687-693) e le proprietà `engine`/`process_manager`/`hardware_detector` (:154-165, "Compatibility access") non sono usati dall'app.
-- `core/output_workflow.py:190-216`: versioni sincrone dei salvataggi, duplicate delle asincrone (`:273-307`). `_normalize_format` è duplicato in `core/output_writer.py:58-62`.
-- `core/process_manager.py`: `get_status` (:131), `is_active` (:127).
-- `core/image_utils.py:38` `pdf_to_images`; `core/image_preprocessor.py:43` `binarize` + `_otsu_threshold` (solo test).
-- `core/llama_backend.py`: `CONTEXT_SIZE`/`BATCH_SIZE` (:35-36), `_production_runtime_args` che restituisce `[]` (:42), `_optimal_thread_count` (:290, usato solo dal benchmark). `core/llama_gpu_detect.py:17` `GPU_OFFLOAD_PARTIAL_LAYERS`.
-- `ui/event_bridge.py`: segnali `ocr_new_text`/`batch_new_text` (:21-22, connessi solo nei test), parametro `controller` e `wait_ms` inutilizzati. `ui/web_bridge.py`: `set_window` (:60) e il ramo `allow_close` (:530) per un attributo che `MainWindow` non ha.
-- `config/constants.py`: `AppConstants` (:96) è un alias di `AppMeta`/`OCRDefaults` e il codice usa entrambi in modo intercambiabile. Mai usate: `DEFAULT_CONFIDENCE_THRESHOLD`, `PREPROCESS_DPI_TARGET`, `DEFAULT_PROCESSING_TIMEOUT_S`, `LLAMA_CPP_DEVICE`, `SUPPORTED_DEVICES`, `DESKTOP_DIR`. Di `UIConstraints` (:81) si usano solo larghezza e altezza finestra.
-- `core/models.py` `StatusEnum` ed `core/exceptions.py` `OCRError` sono solo riesportati. `GGUF_MODEL_ID` è definito due volte (`config/constants.py`, `core/llama_models.py:16`).
-- **Correzione:** eliminare. Nessun cambiamento di comportamento; aggiornare i test che li usano.
+**M8. I `catch_unwind` non servono in release** [CODICE] — `events.rs:199`, `cancellation.rs:72,129`, `process_manager.rs:337`: con `panic = "abort"` non intercettano nulla, ma i commenti promettono isolamento. *Correzione:* scegliere `unwind`, oppure rimuoverli.
 
-**M9. Logica multi-device/fallback rimasta in un'app solo SYCL** [CODICE]
-- `HardwareDetector` restituisce sempre un solo device (`core/hardware_detector.py:39-46`). `AppController.initialize` gestisce un "fallback" verso lo stesso device (`core/app_controller.py:286-303`). `ComputeDevice` ha un valore legacy e `choices()/default()` (`config/settings.py:19-35`). `_start_server_with_fallback` dichiara nel docstring di non avere fallback (`core/llama_backend.py:136-143`). `Settings.default_device` è sempre forzato a SYCL al load.
-- **Correzione:** ridurre a "backend SYCL disponibile sì/no". Rimuovere `default_device` dalle impostazioni (con migrazione silenziosa) e gli strati di switch device.
+**M9. Perdita totale se fallisce una pagina** [CODICE] — `llama_ocr_api.rs:341-373`: un errore a pagina 180 di 200 scarta le 179 già pronte; in singolo restano a video ma non salvabili (`app.rs:1226`), in batch spariscono. *Correzione:* risultato parziale con marcatore d'errore per pagina.
 
-**M10. Funzionalità finte visibili all'utente** [CODICE]
-- **Lingua OCR:** salvata e mostrata in Impostazioni ma mai usata nell'OCR. La UI stessa lo ammette ("Preferenza salvata per compatibilità…", `ui/web/index.html:310-319`). `ROADMAP.md` la lascia aperta ("either make it operational or remove it").
-- **Confidenza:** il frontend mostra "confidenza N%" (`ui/web/app.js:203`) ma il backend restituisce sempre `None` (`core/llama_ocr_api.py:435-439`). Il batch fallito inventa `confidence=0.0` e un testo `"[Errore: …]"` come risultato (`core/process_manager.py:254`).
-- **Correzione:** rimuovere entrambe (o implementare la lingua nel prompt con evidenza di benchmark).
+**M10. Salvataggio su chiavette exFAT/FAT impossibile** [CODICE] — `crates/ocr-core/src/output_writer.rs:129`: usa solo `hard_link`, non supportato lì. I file hanno inoltre permessi 600 [ESEGUITO], scomodi su cartelle condivise. *Correzione:* ripiego su `O_CREAT|O_EXCL` e permessi secondo umask.
 
-**M11. Benchmark sovradimensionato, duplicato e dentro `tests/`** [CODICE + conteggio test ESEGUITO]
-- `tests/benchmark/` ≈ 5.500 righe, quasi quanto `core/`+`ui/`+`config/`. Circa 60 dei 209 test testano il tooling di benchmark, sparsi in tre posti: `tests/benchmark/test_*`, `tests/test_core/test_benchmark_*` + `test_prompt_benchmark*`, `tests/test_benchmark_resume_integrity.py`.
-- Convivono più generazioni: due runner per i prompt con `main` e metadati quasi identici (`run_prompt_benchmark.py` 296 righe + `benchmark_prompt_quality.py` 742), `run_pipeline_benchmark.py` (vedi M4), `run_realworld_suite.py` (wrapper da 18 righe) + `run_realworld_suite_v2.py` (1.309 righe).
-- **Correzione:** spostare in `benchmarks/` di primo livello, tenere solo la suite canonica v2, archiviare (o lasciare alla cronologia git) i runner superati, consolidare i test.
+**M11. Dipendenze non mantenute** [ESEGUITO] — 9 avvisi: `rustybuzz`, `ttf-parser`, `zvariant*`, `zbus_names` non mantenuti, `lru` 0.16.4 unsound (RUSTSEC-2026-0253), `pin-project-lite` 0.2.18 ritirato. Quasi tutti arrivano da iced/zbus. *Correzione:* `cargo update` (9 pacchetti, fra cui rustls e pin-project-lite) e `cargo audit` in CI; il resto dipende da upstream.
 
-**M12. Test che controllano stringhe nel sorgente invece del comportamento** [CODICE]
-- Circa 25 test leggono i file sorgente e asseriscono presenza o assenza di testo: `tests/test_ui/test_startup_ui_regressions.py` (tutto), `tests/test_ui/test_web_ui.py` (tutto, inclusi i colori CSS `rgb(255, 102, 0)`), `tests/test_core/test_installer.py`, `test_shutdown_lifecycle.py`, `test_logging_policy.py`, `test_main_safety.py`, `test_backend_safety.py`, `test_packaging.py`, `test_model_memory_workflow.py:211`.
-- Non proteggono il comportamento, si rompono a ogni refactor innocuo (anche rinominare una variabile) e passano anche se la funzione è rotta. Contraddicono la regola dello stesso `STRATEGIC_REVIEW.md` ("tests protect behavior rather than implementation accidents").
-- **Correzione:** sostituire con test comportamentali dove il rischio è reale (shutdown, process group, log rotation); eliminare quelli puramente estetici o "storici" (file rimossi, nomi vecchi).
+**M12. Copertura di test insufficiente** [ESEGUITO] — 0 test su ~4.400 righe di UI. Senza test anche: avvio, crash, retry e stop del server, download, annullamento HTTP, `generation` dell'engine, shutdown. `crates/ocr-runtime/tests/compat.rs:90` dipende dai file nella tua home: in CI non verifica nulla, e malgrado il nome `read_only` può scrivere il marker.
 
-### Gravità BASSA (solo ciò che può confondere o rompere)
+**M13. Messaggi e stati UI errati** [CODICE]
+- Dopo un riavvio del server lo stato resta "Avvio llama-server…" (`llama_backend.rs:221`; nessun evento lo ripristina).
+- `app.rs:612,735`: la selezione da dialogo non ricontrolla `is_idle`; se nel frattempo parte un OCR, la coda cambia a metà lavoro.
+- Batch con un solo errore: il riepilogo dei file salvati non appare (`output_workflow.rs:133`).
+- Annullare proprio alla fine del caricamento lascia il server acceso mentre la UI dice "annullato" (`controller.rs:337-349`).
 
-| # | Problema | Dove | Correzione |
+**M14. Documentazione superata** [CODICE] — `ROADMAP.md` e `STRATEGIC_REVIEW.md` descrivono WebEngine, QML e Python. 29 commenti nel codice citano `.py`/`.qml` eliminati. Manca il file `LICENSE` (Cargo e PKGBUILD dichiarano MIT, GitHub non rileva licenze, repo pubblico).
+
+**M15. Cartella output non localizzata** [ESEGUITO] — `crates/ocr-core/src/constants.rs:59`: `~/Documents` fisso, mentre qui `xdg-user-dir` dà `~/Documenti`. Nella tua home esistono entrambe. *Correzione:* usare XDG per il default, senza cambiare chi ha già un valore salvato.
+
+### Gravità BASSA
+
+- **B1. `MALLOC_ARENA_MAX` impostato in `main` non ha effetto** [ESEGUITO]: 17 arene con e senza; 2 solo se impostato prima dell'avvio (`main.rs:25`). Usare `mallopt` o toglierlo.
+- **B2. Codice e dipendenze morti** [ESEGUITO/CODICE]: dipendenze `tracing` (ocr-image), `serde` (ocr-runtime), `ocr-image` e `suite-platform` (ocr-ui; quest'ultima serve per A3). Codice: `APP_DESCRIPTION`, `active_batch_id`, `_assert_display` (`errors.rs:118`), `CancellationToken::wait`, `JobStatus::is_terminal`, prompt `LEGACY/TABLE/FORMULA`, `PreprocessMode::parse/as_str`, parametro `server_path` di `build_command`, blocco `Encrypted:` (`pdf.rs:62-68`), `try_lock` ignorato (`engine.rs:187`). Eventi: `ModelUnloadFailed` mai emesso, `HardwareRefreshFailed` irraggiungibile, `HardwareRefreshStarted` e `BatchOutputSaved` mai mostrati.
+- **B3. Duplicazioni** [CODICE]: estensioni in 3 posti (`constants.rs:13`, `app.rs:592,715`), validazione formato in 2, icona SVG in 2, versione scritta a mano in 3 (`constants.rs:8`, `llama_models.rs:171`, `PKGBUILD`).
+- **B4. Nome lungo**: sorgenti oltre ~243 byte non si salvano (`output_writer.rs:104`) [ESEGUITO].
+- **B5. Percorsi non UTF-8 o con spazi in coda** rifiutati (`app.rs:1793`, `expand_tilde` fa `trim`) [CODICE].
+- **B6. Download modelli**: nessuna percentuale, ripresa o timeout di lettura (`llama_models.rs:169`); si scaricano 1,4 GB prima di verificare la GPU (`llama_backend.rs:339-344`) [CODICE].
+- **B7. Log senza data** su file che durano mesi (`logging.rs:110`) [CODICE].
+- **B8. Riduzione nearest-neighbour** oltre 4096 px rovina il testo piccolo (`preprocessor.rs:102`): effetto reale [SOSPETTO].
+- **B9. `view()` clona il testo più volte per fotogramma** (`views.rs:571-604`): lentezza su PDF lunghi [SOSPETTO].
+- **B10. Timeout avvio 90 s** contro 40,7 s misurati a freddo (`llama_backend.rs:32`): margine scarso a sistema carico [SOSPETTO].
+- **B11. Residui locali ignorati da git**: `.venv` 555 MB, `.cache` 1,2 GB, `target` 6,4 GB, cartelle `benchmarks/ config/ core/ tests/ ui/` con soli `.pyc`. `.cache/llama.cpp` serve solo a ricompilare; branch locale `rust-rewrite` già in `main`.
+
+---
+
+## 3. Piano di pulizia
+
+| Fase | Contenuto | Rischio | Sforzo |
 |---|---|---|---|
-| B1 | `pdf_page_count` inghiotte ogni eccezione e restituisce 0: un PDF cifrato o corrotto produce "Il PDF non contiene pagine". Ogni pagina riapre il PDF. [CODICE] | `core/image_utils.py:29-35`, `:59-76` | Propagare `ImageLoadError` con la causa; aprire il documento una volta. |
-| B2 | Errori OCR incapsulati come `ModelLoadError`, quindi l'utente legge "Impossibile caricare il modello… OCR fallito per x". [CODICE] | `core/llama_backend.py:424-426` | Eccezione dedicata (es. `OCRProcessingError`). |
-| B3 | Rilevamento "crash" del server tramite confronto di stringhe del messaggio d'errore. [CODICE] | `core/llama_backend.py:404-412` | Classificare per tipo di eccezione + `process.poll()`. |
-| B4 | `EventBus` logga gli errori degli handler senza traceback. [CODICE] | `core/event_bus.py:77` | `logger.exception`. |
-| B5 | `ProcessManager._jobs` cresce per tutta la sessione e trattiene il testo di ogni batch. [CODICE] | `core/process_manager.py:68` | Rimuovere il job a fine esecuzione. |
-| B6 | Sessioni di staging orfane (immagini dagli appunti) dopo un crash restano per sempre in `~/.cache/glm-ocr/inputs`: tema privacy. [CODICE] | `core/input_staging.py:52-68` | All'avvio, pulire le `session-*` più vecchie. |
-| B7 | `core/__init__.py` importa `AppController`, quindi importare qualunque `core.x` carica l'intera catena (rischio import circolari, test più lenti). [CODICE] | `core/__init__.py:3` | `__init__` vuoto. |
-| B8 | `ONEAPI_DEVICE_SELECTOR=level_zero:0` fisso: su macchine con iGPU+dGPU sceglie il device 0. [SOSPETTO sull'impatto] | `core/llama_backend.py:217`, `install.sh:100,111` | Renderlo configurabile o documentarlo. |
-| B9 | `Exec=` del `.desktop` non quotato: si rompe con percorsi contenenti spazi. [CODICE] | `install.sh:244` | Quotare i percorsi. |
-| B10 | CHANGELOG fermo al 2026-08-25, mentre le PR #42/#43 (2026-09-04) cambiano prompt e runtime. Versioni disallineate (vedi M7). [CODICE] | `CHANGELOG.md` | Aggiornare. |
-| B11 | La CI prova solo Python 3.12 (in locale gira 3.14) e non c'è un lock delle dipendenze. [CODICE] | `.github/workflows/tests.yml` | Matrice 3.12/3.14 e `pip-audit`. |
-| B12 | Cronologia: workflow ora rimossi (`apply-benchmark-milestone.yml` & co.) applicavano patch **base64+gzip** con `contents: write`, cioè codice entrato nel repo senza revisione leggibile. Due rami remoti stantii (`benchmark-production-profile-resource-guard`, `stock-runtime-memory-recovery`). [ESEGUITO] | storia git | Nessuna azione sul codice; eliminare i rami remoti ed evitare la pratica in futuro. |
+| **1. Bug gravi** | A1, A2, A3 (lock), A4, con test di regressione | basso | 4–6 h |
+| **2. Input e salvataggio** | M1, M2, M3, M4, M10, M15, B4, B5 + test | basso | 4–5 h |
+| **3. UI e drag & drop** | A5, M13, riattivazione della finestra esistente (A3) | medio | 4–6 h |
+| **4. Pulizia e documentazione** | B1–B3, B7, B11, M14, LICENSE, `cargo update` (M11) | molto basso | 2–3 h |
+| **5. Installazione e CI** | M5, M6, M7, `cargo audit` e build pacchetto in CI | medio | 3–4 h |
+| **6. Robustezza** | M8, M9, M12 (server finto, download, shutdown, logica UI), B6, B10 | medio-alto | 1–2 giorni |
+| **7. Facoltativa** | B8, B9 dopo misure; dividere `app.rs` (2.065 righe) | alto | 1 giorno |
 
----
-
-## 3. Piano di pulizia (dalle fasi più sicure alle più invasive)
-
-| Fase | Contenuto | Rischio | Sforzo stimato |
-|---|---|---|---|
-| **0 — Sicurezza e igiene** | A1 (Pillow ≥13 + test), M2 (`.cache/` in `.gitignore`), A2 (loader settings robusto + test). | Molto basso | ~1 h |
-| **1 — Verità documentale** | A3 (stabilire il prompt reale e allineare DECISION/README benchmark/ROADMAP/CHANGELOG), M4 (correggere o eliminare l'override 16K e i metadati falsi), B10, versione unica. *Richiede una tua risposta su A3.* | Basso | 1–2 h |
-| **2 — Rimozione codice morto** | M8 completo, B7. Nessun cambio di comportamento; la suite resta verde. | Basso | 2–3 h |
-| **3 — Bug di robustezza** | M1 (lock/ordine check/download annullabile), M5 (pagine PDF strutturate, un solo percorso), B1–B6. Ogni fix con un test comportamentale. | Medio | 4–6 h |
-| **4 — Semplificazione SOLO SYCL** | M9 (via device/fallback/`ComputeDevice`/`default_device`), M6 (rilevamento solo `--list-devices`), M10 (lingua e confidenza), M3 (pin + hash modello), M7 (decidere sul PKGBUILD). | Medio (tocca settings e UI) | 4–6 h |
-| **5 — Ristrutturazione test e benchmark** | M11 (spostare in `benchmarks/`, tenere solo la suite v2, consolidare i test), M12 (sostituire o eliminare i test "grep sul sorgente"), B11. | Più invasiva (molti file) ma senza impatto sull'app | 6–10 h |
-
-Totale indicativo: **~2,5–3,5 giornate**. Le fasi 0–2 da sole (mezza giornata) eliminano i rischi reali e gran parte della confusione.
-
----
-
-**Prossimo passo:** dimmi quali fasi eseguire. Per la fase 1 mi serve anche sapere se la suite real-world del benchmark è stata davvero eseguita prima del passaggio a `Text Recognition:`.
-
----
-
-## 4. Stato dopo l'esecuzione di tutte le fasi (2026-11-25)
-
-| # | Esito | Dove |
-|---|---|---|
-| A1 | Risolto: `Pillow>=13,<14`, `pip-audit` in CI (0 vulnerabilità note) | `requirements.txt`, CI |
-| A2 | Risolto: validazione per campo, fallback al default, test con `[]`/tipi errati | `config/settings.py` |
-| A3 | Deciso: il prompt di produzione resta `Text Recognition:` (scelto dalla suite real-world, PR #42); documentazione e metadati allineati | `benchmarks/DECISION.md`, `ROADMAP.md` |
-| M1 | Risolto: lock solo sullo scambio del backend, controllo idle riordinato, download annullabile; test di regressione | `core/ocr_engine.py`, `core/app_controller.py`, `core/llama_models.py` |
-| M2 | Risolto: `.cache/` in `.gitignore` | `.gitignore` |
-| M3 | Risolto: revisione HF pinnata + SHA-256 verificato una volta per file | `core/llama_models.py` |
-| M4 | Risolto: runner pipeline (override no-op) eliminato insieme ai runner superati | `benchmarks/` |
-| M5 | Risolto: pagine PDF strutturate in un solo percorso | `core/models.py`, `core/output_workflow.py` |
-| M6 | Risolto: solo `llama-server --list-devices` | `core/llama_gpu_detect.py` |
-| M7 | Risolto: PKGBUILD da git con `pkgver()`, documentato come alternativa | `PKGBUILD`, `README.md` |
-| M8, M9 | Risolto: codice morto e scaffolding multi-device rimossi | `core/`, `config/`, `ui/` |
-| M10 | Risolto: "lingua" e "confidenza" rimosse | UI, `core/models.py` |
-| M11 | Risolto: benchmark in `benchmarks/`, test consolidati | `benchmarks/` |
-| M12 | Risolto: test grep-sul-sorgente eliminati, sostituiti da test comportamentali | `tests/` |
-| B1–B11 | Risolti (B8: `ONEAPI_DEVICE_SELECTOR` dell'utente rispettato; B12 richiede solo di eliminare due rami remoti, non fatto) | vari |
-| Nuovo | Trovato con test su hardware reale e risolto: `llama-server` ucciso a fine del thread che lo avviava (`PR_SET_PDEATHSIG`), con un riavvio a ogni OCR | `core/owned_process.py` |
-
-Port UI: WebEngine → Qt Quick, layout verificato al pixel contro la UI web a 1237×836, 860×700 e 480×540. Memoria a riposo da ~360 MiB (5 processi) a ~190 MiB (1 processo).
+Consiglio: fasi **1 → 2 → 4** subito, poi 3 e 5. La 6 prima della prossima release, la 7 solo se le misure la giustificano.

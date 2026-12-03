@@ -1,4 +1,4 @@
-//! Sequential batch OCR job manager matching `core/process_manager.py`.
+//! Sequential batch OCR job manager.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
@@ -52,10 +52,6 @@ impl ProcessManager {
             })),
             idle_cvar: Arc::new(Condvar::new()),
         }
-    }
-
-    pub fn active_job_id(&self) -> Option<String> {
-        self.state.lock().ok().and_then(|s| s.active_job_id.clone())
     }
 
     pub fn submit_batch(
@@ -269,6 +265,7 @@ fn execute_batch(
                         task_id,
                         text: result.text,
                         pages: result.pages,
+                        issues: result.issues,
                         image_path: path,
                     });
                 }

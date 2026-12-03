@@ -1,12 +1,16 @@
 //! Image loading, Lanczos downscaling (>8192px), JPEG Q80 encoding, and Base64 payload prep.
 
+use std::io::{BufRead, BufReader, Cursor, Seek};
 use std::path::Path;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
-use image::{ColorType, DynamicImage};
+use image::metadata::Orientation;
+use image::{
+    ColorType, DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, Rgb, RgbImage,
+};
 use ocr_core::errors::OcrError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,19 +38,72 @@ pub fn validate_pipeline_options(max_image_dim: u32, jpeg_quality: u8) -> Result
     Ok(())
 }
 
-/// Loads an image file as RGB8 or Luma8, matching `core/image_utils.py::load_image`.
+/// Loads an image file as RGB8 or Luma8, whatever its extension says.
 pub fn load_image(image_path: &Path) -> Result<DynamicImage, OcrError> {
-    if !image_path.exists() {
-        return Err(OcrError::image_load(
-            image_path.to_string_lossy(),
-            "File non trovato",
-        ));
-    }
-    let decoded = image::open(image_path)
-        .map_err(|err| OcrError::image_load(image_path.to_string_lossy(), err.to_string()))?;
-    match decoded {
-        DynamicImage::ImageRgb8(_) | DynamicImage::ImageLuma8(_) => Ok(decoded),
-        other => Ok(DynamicImage::ImageRgb8(other.into_rgb8())),
+    let file = std::fs::File::open(image_path).map_err(|err| {
+        let reason = if err.kind() == std::io::ErrorKind::NotFound {
+            "File non trovato".to_string()
+        } else {
+            err.to_string()
+        };
+        OcrError::image_load(image_path.to_string_lossy(), reason)
+    })?;
+    decode(BufReader::new(file), image_path)
+}
+
+/// Decodes an in-memory image; `image_path` is only used in error messages.
+pub fn decode_image(bytes: &[u8], image_path: &Path) -> Result<DynamicImage, OcrError> {
+    decode(Cursor::new(bytes), image_path)
+}
+
+fn decode(source: impl BufRead + Seek, image_path: &Path) -> Result<DynamicImage, OcrError> {
+    decode_upright(source)
+        .map(flatten)
+        .map_err(|err| OcrError::image_load(image_path.to_string_lossy(), err.to_string()))
+}
+
+/// Detects the format from the content and applies the EXIF orientation.
+fn decode_upright(mut source: impl BufRead + Seek) -> image::ImageResult<DynamicImage> {
+    // `image` decodes BigTIFF but does not recognize its signature.
+    let big_tiff = matches!(
+        source.fill_buf()?.get(..4),
+        Some(b"II\x2b\x00" | b"MM\x00\x2b")
+    );
+    let reader = if big_tiff {
+        ImageReader::with_format(source, ImageFormat::Tiff)
+    } else {
+        ImageReader::new(source).with_guessed_format()?
+    };
+    let mut decoder = reader.into_decoder()?;
+    Limits::default().reserve(decoder.total_bytes())?;
+    // Damaged metadata must not reject readable pixels.
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let mut image = DynamicImage::from_decoder(decoder)?;
+    image.apply_orientation(orientation);
+    Ok(image)
+}
+
+/// Converts to RGB8 or Luma8, compositing transparent pixels on white paper.
+fn flatten(image: DynamicImage) -> DynamicImage {
+    match image {
+        DynamicImage::ImageRgb8(_) | DynamicImage::ImageLuma8(_) => image,
+        other if other.color().has_alpha() => {
+            let rgba = other.to_rgba8();
+            // Some writers (32-bit BMP, RGBX TIFF) leave an unused alpha channel at zero.
+            if rgba.pixels().all(|p| p[3] == 0) {
+                return DynamicImage::ImageRgb8(other.into_rgb8());
+            }
+            drop(other);
+            let on_white = |value: u8, alpha: u8| {
+                let (value, alpha) = (u32::from(value), u32::from(alpha));
+                ((value * alpha + 255 * (255 - alpha) + 127) / 255) as u8
+            };
+            DynamicImage::ImageRgb8(RgbImage::from_fn(rgba.width(), rgba.height(), |x, y| {
+                let [r, g, b, a] = rgba.get_pixel(x, y).0;
+                Rgb([on_white(r, a), on_white(g, a), on_white(b, a)])
+            }))
+        }
+        other => DynamicImage::ImageRgb8(other.into_rgb8()),
     }
 }
 
@@ -112,4 +169,68 @@ pub fn prepare_image_payload(
             jpeg_quality,
         },
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use image::{Rgba, RgbaImage};
+
+    use super::*;
+
+    #[test]
+    fn format_is_detected_from_the_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("in-realta-png.jpg");
+        RgbImage::new(8, 4)
+            .save_with_format(&path, ImageFormat::Png)
+            .unwrap();
+        assert_eq!(load_image(&path).unwrap().width(), 8);
+        assert!(load_image(&dir.path().join("manca.png")).is_err());
+    }
+
+    #[test]
+    fn transparency_is_composited_on_white() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trasparente.png");
+        let mut img = RgbaImage::from_pixel(4, 4, Rgba([0, 0, 0, 0]));
+        img.put_pixel(1, 1, Rgba([0, 0, 0, 255]));
+        img.put_pixel(2, 2, Rgba([0, 0, 0, 128]));
+        img.save(&path).unwrap();
+
+        let flat = load_image(&path).unwrap().into_rgb8();
+        assert_eq!(flat.get_pixel(0, 0).0, [255; 3]);
+        assert_eq!(flat.get_pixel(1, 1).0, [0; 3]);
+        assert_eq!(flat.get_pixel(2, 2).0, [127; 3]);
+    }
+
+    #[test]
+    fn unused_alpha_channel_is_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rgbx.png");
+        RgbaImage::from_pixel(4, 4, Rgba([10, 20, 30, 0]))
+            .save(&path)
+            .unwrap();
+        let flat = load_image(&path).unwrap().into_rgb8();
+        assert_eq!(flat.get_pixel(0, 0).0, [10, 20, 30]);
+    }
+
+    #[test]
+    fn exif_orientation_is_applied() {
+        let mut jpeg = Cursor::new(Vec::new());
+        RgbImage::new(16, 8)
+            .write_to(&mut jpeg, ImageFormat::Jpeg)
+            .unwrap();
+        let jpeg = jpeg.into_inner();
+        // APP1/EXIF segment with Orientation = 6 (rotate 90 degrees clockwise).
+        let mut exif = b"Exif\0\0II\x2a\0\x08\0\0\0\x01\0".to_vec();
+        exif.extend(b"\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0");
+        let mut rotated = jpeg[..2].to_vec();
+        rotated.extend([0xff, 0xe1]);
+        rotated.extend((exif.len() as u16 + 2).to_be_bytes());
+        rotated.extend(&exif);
+        rotated.extend(&jpeg[2..]);
+
+        let img = decode_image(&rotated, Path::new("foto.jpg")).unwrap();
+        assert_eq!((img.width(), img.height()), (8, 16));
+    }
 }

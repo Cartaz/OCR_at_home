@@ -1,4 +1,4 @@
-//! Canonical OCR-result ownership and durable output workflow matching `core/output_workflow.py`.
+//! Canonical OCR-result ownership and durable output workflow.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -6,11 +6,12 @@ use std::thread::{self, JoinHandle};
 
 use uuid::Uuid;
 
+use crate::engine::catch_panics;
 use crate::errors::OcrError;
 use crate::events::{AppEvent, EventBus, SubscriptionId};
 use crate::models::OcrMode;
 use crate::output_writer::{normalize_format, write_ocr_pages, write_ocr_text};
-use crate::settings::{Settings, expand_tilde};
+use crate::settings::Settings;
 
 #[derive(Debug, Clone)]
 pub struct CompletedSingleResult {
@@ -77,8 +78,7 @@ impl OutputWorkflow {
     }
 
     fn canonical_source(source_path: &Path) -> PathBuf {
-        let expanded = expand_tilde(&source_path.to_string_lossy());
-        std::fs::canonicalize(&expanded).unwrap_or(expanded)
+        std::fs::canonicalize(source_path).unwrap_or_else(|_| source_path.to_path_buf())
     }
 
     fn handle_event(&self, event: &AppEvent) {
@@ -185,7 +185,7 @@ impl OutputWorkflow {
         let spawned = thread::Builder::new()
             .name(format!("manual-output-{}", &request_id[..8]))
             .spawn(move || {
-                let outcome = write_fn();
+                let outcome = catch_panics(write_fn);
                 let should_publish = if let Ok(mut guard) = state.lock() {
                     guard.manual_in_flight = false;
                     !guard.shutdown
@@ -263,7 +263,7 @@ impl OutputWorkflow {
         let result = self.require_single(source_path)?;
         if result.pdf_pages.is_empty() {
             return Err(OcrError::Runtime(
-                "Nessuna pagina PDF completata da salvare".to_string(),
+                "Nessuna pagina completata da salvare".to_string(),
             ));
         }
         let fmt = normalize_format(file_format)?;
@@ -317,34 +317,24 @@ impl OutputWorkflow {
             self.bus.emit(AppEvent::BatchOutputSaveFailed {
                 image_path: None,
                 error: "Percorso sorgente batch mancante".to_string(),
-                combined_path: None,
             });
             return;
         }
 
         let output_dir = PathBuf::from(&options.output_dir);
-        let mut combined_path: Option<PathBuf> = None;
-        let save_outcome = (|| -> Result<(PathBuf, Vec<PathBuf>), OcrError> {
-            let combined = write_ocr_text(&output_dir, source, text, &options.file_format)?;
-            combined_path = Some(combined.clone());
-            let page_paths = if options.save_pdf_pages && !pages.is_empty() {
-                write_ocr_pages(&output_dir, source, pages, &options.file_format)?
-            } else {
-                Vec::new()
-            };
-            Ok((combined, page_paths))
+        let save_outcome = (|| -> Result<(), OcrError> {
+            write_ocr_text(&output_dir, source, text, &options.file_format)?;
+            if options.save_pdf_pages && !pages.is_empty() {
+                write_ocr_pages(&output_dir, source, pages, &options.file_format)?;
+            }
+            Ok(())
         })();
 
         match save_outcome {
-            Ok((path, page_paths)) => {
+            Ok(()) => {
                 if let Ok(mut guard) = self.state.lock() {
                     guard.batch_saved_count += 1;
                 }
-                self.bus.emit(AppEvent::BatchOutputSaved {
-                    image_path: source.to_path_buf(),
-                    path,
-                    page_paths,
-                });
             }
             Err(err) => {
                 if let Ok(mut guard) = self.state.lock() {
@@ -357,7 +347,6 @@ impl OutputWorkflow {
                 self.bus.emit(AppEvent::BatchOutputSaveFailed {
                     image_path: Some(source.to_path_buf()),
                     error: err.to_string(),
-                    combined_path,
                 });
             }
         }
@@ -373,11 +362,11 @@ impl OutputWorkflow {
             let failed = guard.batch_save_failures;
             (opts, saved, failed)
         };
-        if completed
-            && let Some(opts) = options
+        if let Some(opts) = options
             && opts.enabled
         {
             self.bus.emit(AppEvent::BatchOutputSummary {
+                completed,
                 saved,
                 failed,
                 output_dir: opts.output_dir,

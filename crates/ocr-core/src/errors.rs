@@ -1,6 +1,4 @@
-//! Domain error hierarchy matching `core/exceptions.py`.
-
-use std::fmt;
+//! Domain error hierarchy.
 
 #[derive(Debug, thiserror::Error)]
 pub enum OcrError {
@@ -113,6 +111,3 @@ fn format_batch(job_id: &str, reason: &str) -> String {
         format!("{base} — {reason}")
     }
 }
-
-#[allow(dead_code)]
-fn _assert_display<T: fmt::Display>() {}

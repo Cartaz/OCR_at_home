@@ -1,4 +1,4 @@
-//! Thread-safe OCR engine & backend/hardware trait boundaries matching `core/ocr_engine.py`.
+//! Thread-safe OCR engine & backend/hardware trait boundaries.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -31,7 +31,7 @@ pub trait HardwareProbe: Send + Sync {
     fn probe(&self) -> BackendStatus;
 }
 
-/// Cached hardware detector matching `core/hardware_detector.py`.
+/// Cached hardware detector.
 pub struct HardwareDetector {
     probe: Arc<dyn HardwareProbe>,
     bus: EventBus,
@@ -122,12 +122,11 @@ impl OcrEngine {
         }
 
         let backend: Arc<dyn OcrBackend> = Arc::from((self.factory)());
-        let init_res = backend.initialize(cancel_token).and_then(|()| {
-            if let Some(tok) = cancel_token {
-                tok.check()?;
-            }
-            Ok(())
-        });
+        let init_res =
+            catch_panics(|| backend.initialize(cancel_token)).and_then(|()| match cancel_token {
+                Some(tok) => tok.check(),
+                None => Ok(()),
+            });
         if let Err(err) = init_res {
             backend.shutdown();
             return match err {
@@ -176,15 +175,14 @@ impl OcrEngine {
             .and_then(|s| s.backend.clone())
             .ok_or(OcrError::EngineNotInitialized)?;
 
-        backend.process_image(image_path, mode, cancel_token, preprocessing_enabled)
+        catch_panics(|| {
+            backend.process_image(image_path, mode, cancel_token, preprocessing_enabled)
+        })
     }
 
-    /// Releases the backend, waiting for an in-flight inference or stopping the server.
+    /// Releases the backend and stops its server, interrupting any in-flight inference.
     pub fn shutdown(&self) {
-        // Take the backend immediately if inference isn't blocking, or force-stop
-        // after brief contention so shutdown never hangs indefinitely.
         let backend = {
-            let _maybe_guard = self.inference_lock.try_lock();
             if let Ok(mut state) = self.lifecycle.lock() {
                 state.generation = state.generation.wrapping_add(1);
                 state.backend.take()
@@ -196,4 +194,17 @@ impl OcrEngine {
             b.shutdown();
         }
     }
+}
+
+/// Turns a panic (e.g. a decoder bug on a malformed image) into an ordinary error, so the
+/// operation ends normally and the application stays usable.
+pub(crate) fn catch_panics<T>(f: impl FnOnce() -> Result<T, OcrError>) -> Result<T, OcrError> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|payload| {
+        let reason = payload
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| payload.downcast_ref::<&str>().copied())
+            .unwrap_or("errore sconosciuto");
+        Err(OcrError::Runtime(format!("Errore interno: {reason}")))
+    })
 }

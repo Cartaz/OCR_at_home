@@ -1,4 +1,4 @@
-//! Rotating file + stdout tracing setup matching `main.py::setup_logging`.
+//! Rotating file + stdout tracing setup.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -107,7 +107,7 @@ struct LocalClockTimer;
 impl tracing_subscriber::fmt::time::FormatTime for LocalClockTimer {
     fn format_time(&self, w: &mut tracing_subscriber::fmt::format::Writer<'_>) -> std::fmt::Result {
         let now = jiff::Zoned::now();
-        write!(w, "{}", now.strftime("%H:%M:%S"))
+        write!(w, "{}", now.strftime("%Y-%m-%d %H:%M:%S"))
     }
 }
 

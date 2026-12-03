@@ -1,16 +1,21 @@
 //! Image preprocessing, JPEG payload encoding, and PDF page rendering for GLM OCR.
 
+pub mod command;
+pub mod document;
 pub mod image_utils;
 pub mod pdf;
 pub mod preprocessor;
+mod tiff;
 
+pub use command::run_bounded;
+pub use document::Document;
 pub use image_utils::{
-    PayloadMetrics, load_image, prepare_image_payload, validate_pipeline_options,
+    PayloadMetrics, decode_image, load_image, prepare_image_payload, validate_pipeline_options,
 };
 pub use pdf::{inspect_pdf, render_pdf_page};
 pub use preprocessor::{
-    PreprocessMode, apply_mode, bt601_luma, enhance, enhance_contrast_gray_in_place,
-    enhance_contrast_rgb_in_place, resize_if_needed,
+    bt601_luma, enhance, enhance_contrast_gray_in_place, enhance_contrast_rgb_in_place,
+    resize_if_needed,
 };
 
 #[cfg(test)]
@@ -64,6 +69,18 @@ mod tests {
         let resized = resize_if_needed(wide, 4096);
         assert_eq!(resized.width(), 4096);
         assert_eq!(resized.height(), 2048);
+    }
+
+    #[test]
+    fn resize_keeps_strokes_thinner_than_the_reduction() {
+        let mut page = GrayImage::from_pixel(8192, 8, Luma([255]));
+        for x in [1001, 2000] {
+            (0..8).for_each(|y| page.put_pixel(x, y, Luma([0])));
+        }
+        let small = resize_if_needed(DynamicImage::ImageLuma8(page), 4096).into_luma8();
+        for x in [500, 1000] {
+            assert!(small.get_pixel(x, 2)[0] < 200, "stroke at {x} lost");
+        }
     }
 
     #[test]

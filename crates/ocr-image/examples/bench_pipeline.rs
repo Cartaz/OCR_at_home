@@ -1,4 +1,4 @@
-//! Core pipeline benchmark matching the M0 Python baseline script.
+//! Core pipeline benchmark.
 
 use std::path::PathBuf;
 use std::time::Instant;
@@ -30,7 +30,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let pdf_path = args.get(1).map(PathBuf::from);
 
-    // Deterministic 4K 3840x2160 RGB image (same dimensions & value range [30..225] as M0).
+    // Deterministic 4K 3840x2160 RGB image.
     let mut state: u64 = 42;
     let mut next_u8 = || -> u8 {
         state = state
@@ -70,9 +70,9 @@ fn main() {
     if let Some(pdf) = pdf_path {
         let t0 = Instant::now();
         for _ in 0..5 {
-            let pages = inspect_pdf(&pdf).unwrap();
+            let pages = inspect_pdf(&pdf, None).unwrap();
             for p in 1..=pages {
-                let _ = render_pdf_page(&pdf, p, pages, 150, None).unwrap();
+                let _ = render_pdf_page(&pdf, p, 150, None).unwrap();
             }
         }
         let pdf_ms = t0.elapsed().as_secs_f64() * 1000.0 / 5.0;

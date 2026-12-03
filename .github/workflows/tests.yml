@@ -27,16 +27,45 @@ jobs:
         with:
           components: rustfmt, clippy
 
-      - name: Shell/package syntax
+      - name: Shell lint
         run: |
-          bash -n install.sh
           bash -n PKGBUILD
+          shellcheck install.sh
 
       - name: Format check
         run: cargo fmt --check
 
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Tests
         run: cargo test --workspace --locked
+
+      - name: Dependency audit
+        run: |
+          cargo install cargo-audit --locked
+          cargo audit
+
+  package:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      - name: Install build tools
+        run: pacman -Syu --noconfirm --needed git cargo poppler
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # makepkg refuses root, and the GPU runtime packages are not needed to build.
+      - name: Build the Arch package from this commit
+        run: |
+          useradd --create-home builder
+          git config --global --add safe.directory "$PWD"
+          git branch --force package-check HEAD
+          install -d -o builder /tmp/package
+          sed "s|git+https://github.com/Cartaz/OCR_at_home.git|git+file://$PWD#branch=package-check|" PKGBUILD > /tmp/package/PKGBUILD
+          chown -R builder . /tmp/package
+          cd /tmp/package
+          su builder -c 'makepkg --nodeps --noconfirm'
+          pacman -Qlp ./*.pkg.tar.zst

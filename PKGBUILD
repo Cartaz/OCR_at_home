@@ -1,6 +1,6 @@
 # Maintainer: Cartaz
 pkgname=glm-ocr
-pkgver=2.0.0
+pkgver=2.0.1
 pkgrel=1
 pkgdesc="OCR locale con GLM-OCR e llama.cpp SYCL (Rust nativo)"
 arch=('x86_64')
@@ -12,12 +12,14 @@ depends=(
     'ggml-sycl'
 )
 makedepends=('git' 'cargo')
+# L'LTO di makepkg rompe il codice C di ring; Cargo applica già il proprio.
+options=(!lto)
 source=("$pkgname::git+https://github.com/Cartaz/OCR_at_home.git")
 sha256sums=('SKIP')
 
 pkgver() {
     cd "$srcdir/$pkgname"
-    printf "2.0.0.r%s.g%s" "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+    printf "2.0.1.r%s.g%s" "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
 }
 
 build() {
@@ -27,6 +29,8 @@ build() {
 
 package() {
     install -Dm755 "$srcdir/$pkgname/target/release/glm-ocr" "$pkgdir/usr/bin/glm-ocr"
+
+    install -Dm644 "$srcdir/$pkgname/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 
     install -Dm644 \
         "$srcdir/$pkgname/assets/icons/glm-ocr.svg" \

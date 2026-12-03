@@ -15,9 +15,7 @@ pub use llama_models::{
     VerifiedModelPaths, ensure_gguf_models_in, hf_pinned_url, is_verified, marker_path,
 };
 pub use llama_ocr_api::{
-    ApiError, InferenceOptions, OCR_PROMPT, PROMPT_FORMULA_RECOGNITION, PROMPT_LEGACY_OCR,
-    PROMPT_TABLE_RECOGNITION, PROMPT_TEXT_RECOGNITION, build_chat_payload, ocr_image_api, ocr_pdf,
-    ocr_single_image,
+    ApiError, InferenceOptions, OCR_PROMPT, RecognizedText, build_chat_payload, ocr_image_api,
 };
 
 #[cfg(test)]
@@ -108,7 +106,7 @@ Available devices:
             assert!(req.contains("Text Recognition:"));
             assert!(req.contains("data:image/jpeg;base64,"));
 
-            let body = r#"{"choices":[{"message":{"content":"  testo riconosciuto  "}}],"usage":{"completion_tokens":3,"prompt_tokens":10}}"#;
+            let body = r#"{"choices":[{"message":{"content":"  testo riconosciuto  "},"finish_reason":"length"}],"usage":{"completion_tokens":3,"prompt_tokens":10}}"#;
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 body.len(),
@@ -118,14 +116,20 @@ Available devices:
         });
 
         let img = DynamicImage::ImageRgb8(RgbImage::from_pixel(32, 32, Rgb([255, 255, 255])));
-        let text = ocr_image_api(
+        let recognized = ocr_image_api(
             &img,
             &format!("http://127.0.0.1:{port}"),
             &InferenceOptions::default(),
             None,
         )
         .unwrap();
-        assert_eq!(text, "testo riconosciuto");
+        assert_eq!(
+            recognized,
+            RecognizedText {
+                text: "testo riconosciuto".to_string(),
+                truncated: true,
+            }
+        );
         server.join().unwrap();
     }
 

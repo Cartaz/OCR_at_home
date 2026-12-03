@@ -1,7 +1,7 @@
-//! Pinned Hugging Face GGUF download & SHA-256 verification matching `core/llama_models.py`.
+//! Pinned Hugging Face GGUF download & SHA-256 verification.
 //!
-//! 100% compatible with existing `.{filename}.verified` sidecars (`<sha256> <size> <mtime_ns>`)
-//! stored in `$XDG_CACHE_HOME/glm-ocr/models/gguf`.
+//! Verified files get a `.{filename}.verified` sidecar (`<sha256> <size> <mtime_ns>`) in
+//! `$XDG_CACHE_HOME/glm-ocr/models/gguf`, so later starts skip hashing.
 
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -11,12 +11,16 @@ use std::time::Duration;
 
 use futures_util::StreamExt;
 use ocr_core::cancellation::CancellationToken;
+use ocr_core::constants::APP_VERSION;
 use ocr_core::errors::OcrError;
 use ocr_core::events::{AppEvent, EventBus};
 use sha2::{Digest, Sha256};
 
 pub const GGUF_MODEL_ID: &str = "ggml-org/GLM-OCR-GGUF";
 pub const GGUF_MODEL_REVISION: &str = "65a42de1148dbed2297e922b5dbc7d9b70c36578";
+
+/// Longest silence accepted from the download server.
+const READ_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModelFileSpec {
@@ -136,6 +140,7 @@ pub fn download_model_file(
     url: &str,
     dest_path: &Path,
     spec: ModelFileSpec,
+    bus: Option<&EventBus>,
     cancel_token: Option<&CancellationToken>,
 ) -> Result<(), OcrError> {
     if let Some(tok) = cancel_token {
@@ -156,6 +161,7 @@ pub fn download_model_file(
         url,
         dest_path,
         spec,
+        bus,
         cancel_token,
     ))
 }
@@ -164,11 +170,13 @@ async fn download_model_file_async(
     url: &str,
     dest_path: &Path,
     spec: ModelFileSpec,
+    bus: Option<&EventBus>,
     cancel_token: Option<&CancellationToken>,
 ) -> Result<(), OcrError> {
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(30))
-        .user_agent("glm-ocr/2.0.0")
+        .read_timeout(READ_TIMEOUT)
+        .user_agent(format!("glm-ocr/{APP_VERSION}"))
         .build()
         .map_err(|e| OcrError::model_load(GGUF_MODEL_ID, e.to_string()))?;
 
@@ -206,6 +214,7 @@ async fn download_model_file_async(
             .tempfile_in(parent)?;
         let mut hasher = Sha256::new();
         let mut downloaded_bytes: u64 = 0;
+        let mut reported_percent = None;
 
         let mut stream = resp.bytes_stream();
         loop {
@@ -218,6 +227,15 @@ async fn download_model_file_async(
                     tmp.write_all(&chunk)?;
                     hasher.update(&chunk);
                     downloaded_bytes += chunk.len() as u64;
+                    let percent = downloaded_bytes.saturating_mul(100) / spec.size.max(1);
+                    if reported_percent != Some(percent)
+                        && let Some(bus) = bus
+                    {
+                        reported_percent = Some(percent);
+                        bus.emit(AppEvent::ModelLoadProgress {
+                            message: format!("Scaricamento {}: {percent}%", spec.filename),
+                        });
+                    }
                 }
                 Some(Err(err)) => {
                     return Err(OcrError::model_load(
@@ -265,64 +283,141 @@ pub fn ensure_gguf_models_in(
 ) -> Result<VerifiedModelPaths, OcrError> {
     fs::create_dir_all(cache_dir)?;
 
-    let specs = [("main", MAIN_MODEL_SPEC), ("mmproj", MMPROJ_MODEL_SPEC)];
-    let mut main_path = cache_dir.join(MAIN_MODEL_SPEC.filename);
-    let mut mmproj_path = cache_dir.join(MMPROJ_MODEL_SPEC.filename);
+    Ok(VerifiedModelPaths {
+        main: ensure_model(cache_dir, MAIN_MODEL_SPEC, bus, cancel_token)?,
+        mmproj: ensure_model(cache_dir, MMPROJ_MODEL_SPEC, bus, cancel_token)?,
+    })
+}
 
-    for (key, spec) in specs {
-        if let Some(tok) = cancel_token {
-            tok.check()?;
-        }
-        let path = cache_dir.join(spec.filename);
-        if path.exists() {
-            if let Some(b) = bus {
-                b.emit(AppEvent::ModelLoadProgress {
-                    message: format!("Verifica {}...", spec.filename),
-                });
-            }
-            if is_verified(&path, spec, cancel_token)? {
-                if key == "main" {
-                    main_path = path;
-                } else {
-                    mmproj_path = path;
-                }
-                continue;
-            }
-            tracing::warn!(
-                "GGUF incompleto o diverso dalla revisione pinnata, riscarico: {}",
-                path.display()
-            );
-            fs::remove_file(&path).map_err(|e| {
-                OcrError::model_load(
-                    GGUF_MODEL_ID,
-                    format!("Impossibile rimuovere {}: {e}", path.display()),
-                )
-            })?;
-            let _ = fs::remove_file(marker_path(&path));
-        }
-
+fn ensure_model(
+    cache_dir: &Path,
+    spec: ModelFileSpec,
+    bus: Option<&EventBus>,
+    cancel_token: Option<&CancellationToken>,
+) -> Result<PathBuf, OcrError> {
+    if let Some(tok) = cancel_token {
+        tok.check()?;
+    }
+    let path = cache_dir.join(spec.filename);
+    if path.exists() {
         if let Some(b) = bus {
             b.emit(AppEvent::ModelLoadProgress {
-                message: format!("Scaricamento {}...", spec.filename),
+                message: format!("Verifica {}...", spec.filename),
             });
         }
-        let url = hf_pinned_url(spec.filename);
-        download_model_file(&url, &path, spec, cancel_token)?;
-        if !is_verified(&path, spec, cancel_token)? {
-            return Err(OcrError::model_load(
-                GGUF_MODEL_ID,
-                format!("{} non corrisponde all'hash SHA-256 atteso", spec.filename),
-            ));
+        if is_verified(&path, spec, cancel_token)? {
+            return Ok(path);
         }
-        if key == "main" {
-            main_path = path;
-        } else {
-            mmproj_path = path;
+        tracing::warn!(
+            "GGUF incompleto o diverso dalla revisione pinnata, riscarico: {}",
+            path.display()
+        );
+        fs::remove_file(&path).map_err(|e| {
+            OcrError::model_load(
+                GGUF_MODEL_ID,
+                format!("Impossibile rimuovere {}: {e}", path.display()),
+            )
+        })?;
+        let _ = fs::remove_file(marker_path(&path));
+    }
+
+    if let Some(b) = bus {
+        b.emit(AppEvent::ModelLoadProgress {
+            message: format!("Scaricamento {}...", spec.filename),
+        });
+    }
+    download_model_file(
+        &hf_pinned_url(spec.filename),
+        &path,
+        spec,
+        bus,
+        cancel_token,
+    )?;
+    Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+    use std::thread;
+
+    use super::*;
+
+    const BODY: &[u8] = b"GGUF_TEST_MODEL_BYTES_0123456789";
+
+    fn spec(body: &[u8]) -> ModelFileSpec {
+        ModelFileSpec {
+            filename: "model.gguf",
+            sha256: Box::leak(hex_lower(&Sha256::digest(body)).into_boxed_str()),
+            size: body.len() as u64,
         }
     }
 
-    Ok(VerifiedModelPaths {
-        main: main_path,
-        mmproj: mmproj_path,
-    })
+    /// Serves one response; keeps the connection open forever when `complete` is false.
+    fn serve(complete: bool) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/model", listener.local_addr().unwrap());
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0u8; 4096]);
+            let len = BODY.len() + if complete { 0 } else { 1 };
+            let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {len}\r\n\r\n");
+            let _ = stream.write_all(BODY);
+            if !complete {
+                thread::sleep(Duration::from_secs(30));
+            }
+        });
+        url
+    }
+
+    #[test]
+    fn download_verifies_and_reports_progress() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("model.gguf");
+        let bus = EventBus::new();
+        let messages = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&messages);
+        bus.subscribe(move |event| {
+            if let AppEvent::ModelLoadProgress { message } = event {
+                sink.lock().unwrap().push(message.clone());
+            }
+        });
+
+        download_model_file(&serve(true), &dest, spec(BODY), Some(&bus), None).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), BODY);
+        assert!(marker_path(&dest).is_file());
+        assert!(is_verified(&dest, spec(BODY), None).unwrap());
+        assert_eq!(
+            messages.lock().unwrap().last().unwrap(),
+            "Scaricamento model.gguf: 100%"
+        );
+    }
+
+    #[test]
+    fn download_with_wrong_hash_leaves_nothing_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("model.gguf");
+        let wrong = spec(b"xxxx_TEST_MODEL_BYTES_0123456789");
+        assert!(download_model_file(&serve(true), &dest, wrong, None, None).is_err());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn download_can_be_cancelled_while_stalled() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("model.gguf");
+        let token = CancellationToken::new();
+        let canceller = token.clone();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(200));
+            canceller.cancel();
+        });
+        let started = std::time::Instant::now();
+        let res = download_model_file(&serve(false), &dest, spec(BODY), None, Some(&token));
+        assert!(matches!(res, Err(OcrError::OperationCancelled)));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
 }

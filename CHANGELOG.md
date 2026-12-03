@@ -1,11 +1,40 @@
 # Changelog
 
-## Non rilasciato
+## [2.0.1] — 2026-12-03 — Correzioni dell'audit
+
+### Bug corretti
+
+- L'app non si chiude più all'improvviso elaborando file con nomi accentati. Un errore interno durante un OCR ora ferma solo quell'OCR.
+- I PDF malformati non bloccano più l'OCR: i comandi Poppler hanno un tempo massimo e si possono annullare.
+- Riaprire GLM OCR mentre è nel tray mostra la finestra esistente, invece di avviare una seconda copia che esauriva la memoria.
+- Il testo interrotto al limite di token viene segnalato ("Testo incompleto"), anche per i singoli documenti di un batch.
+- Se una pagina non viene riconosciuta, le altre non vanno perse: al suo posto resta un segnaposto. Se `llama-server` si arresta, viene riavviato e si riprende dalla pagina interrotta.
+- Le immagini trasparenti vengono lette su fondo bianco, le foto ruotate (EXIF) vengono raddrizzate e il formato è riconosciuto dal contenuto, non dall'estensione.
+- I TIFF a più pagine vengono letti per intero.
+- Le immagini oltre 4096 px vengono ridotte senza perdere i tratti sottili.
+- Con un proxy di sistema configurato, i documenti non escono più dal computer.
+- Il salvataggio funziona anche su chiavette FAT/exFAT e con nomi molto lunghi; i file hanno i permessi standard.
+- La cartella di output predefinita segue la cartella Documenti del sistema (una scelta già salvata resta invariata).
+- Trascinando più file insieme (X11) vengono presi tutti. Su Wayland il trascinamento non è supportato dalla libreria grafica e non viene più suggerito.
+- Stati e avvisi corretti dopo un riavvio del server, un annullamento a fine caricamento e un batch con errori.
+- File con spazi, `~` o caratteri non UTF-8 nel nome vengono accettati.
+
+### Miglioramenti
 
 - Interfaccia aggiornata a `iced` 0.14: all'avvio non compare più la finestra vuota "winit window" e la memoria a riposo scende da 34 a 27 MiB.
 - Il cambio pagina passa da circa 250 ms a 10 ms (50 ms per il Log): la finestra viene ridisegnata una volta sola, invece che una volta per ogni area modificata.
 - I percorsi lunghi non escono più dal campo "Directory output" e i simboli di "Dettagli tecnici" e dei menu non compaiono più come rettangoli vuoti.
+- Il download dei modelli mostra la percentuale, si interrompe se il server non risponde e parte solo se la GPU è disponibile.
+- Rimossa l'opzione di contesto da 4096 token, troppo piccola per una pagina A4 (chi l'ha già scelta la mantiene).
+- Le righe di log riportano anche la data.
+
+### Installazione e sviluppo
+
+- `install.sh` ricompila `llama-server` quando la revisione pinnata cambia.
+- `llama-server` viene cercato prima accanto all'eseguibile e mai nella directory corrente.
+- Il `PKGBUILD` compila e viene verificato in CI, insieme ad audit delle dipendenze e `shellcheck`.
 - Le crate condivise arrivano da GitHub: non serve più clonare `rust-suite-common` accanto al progetto.
+- Aggiunti il file `LICENSE` (MIT) e test per server, download, TIFF, istanza unica e logica dell'interfaccia.
 
 ## [2.0.0] — 2026-11-29 — Riscrittura nativa completa in Rust
 

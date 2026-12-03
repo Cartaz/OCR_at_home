@@ -10,7 +10,6 @@ path = "src/main.rs"
 
 [dependencies]
 ocr-core.workspace = true
-ocr-image.workspace = true
 ocr-runtime.workspace = true
 suite-platform.workspace = true
 suite-dbus.workspace = true
@@ -22,3 +21,6 @@ tracing-subscriber.workspace = true
 arboard.workspace = true
 image.workspace = true
 jiff.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

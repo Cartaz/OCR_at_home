@@ -1,4 +1,4 @@
-//! Cooperative thread-safe cancellation token matching `core/cancellation.py`.
+//! Cooperative thread-safe cancellation token.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};

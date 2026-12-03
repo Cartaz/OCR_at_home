@@ -1,4 +1,4 @@
-//! Cached 24x24 vector stroke icons mirroring `ui/qml/components/Icon.qml`.
+//! Cached 24x24 vector stroke icons.
 //!
 //! Lazily built into `iced::widget::svg::Handle`s once per `(IconName, IconTone)`
 //! so `view()` never regenerates SVG handles on redraw.

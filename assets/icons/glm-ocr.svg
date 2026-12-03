@@ -11,6 +11,6 @@
   <!-- Lente d'ingrandimento -->
   <circle cx="78" cy="78" r="14" fill="none" stroke="#00bfa5" stroke-width="3"/>
   <line x1="88" y1="88" x2="98" y2="98" stroke="#00bfa5" stroke-width="4" stroke-linecap="round"/>
-  <!-- Lettera A nella lente -->
-  <text x="78" y="84" font-family="Noto Sans, sans-serif" font-size="16" font-weight="bold" fill="#00bfa5" text-anchor="middle">A</text>
+  <!-- Lettera A nella lente, tracciata: l'app carica l'icona senza font -->
+  <path d="M73.5 84 L78 71.5 L82.5 84 M75 80.5 H81" fill="none" stroke="#00bfa5" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

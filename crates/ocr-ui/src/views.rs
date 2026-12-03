@@ -1,6 +1,4 @@
-//! Presentation views mirroring `ui/qml/Main.qml` and `ui/qml/views/*.qml`.
-
-use std::path::PathBuf;
+//! Presentation views.
 
 use iced::widget::{Space, button, column, container, row, scrollable, text};
 use iced::{Alignment, Element, Length, Padding};
@@ -345,11 +343,12 @@ fn render_workspace(app: &App, compact: bool, narrow: bool) -> Element<'_, Messa
 fn render_notice(app: &App) -> Element<'_, Message> {
     let mut left_col = column![
         row![
-            text(app.notice.title.clone())
+            text(app.notice.title.as_str())
                 .size(14)
                 .font(font_ui_bold())
                 .color(COLOR_ACCENT),
-            text(app.notice.message.clone())
+            text(app.notice.message.as_str())
+                .width(Length::Fill)
                 .size(14)
                 .color(COLOR_TEXT_SECONDARY),
         ]
@@ -372,7 +371,7 @@ fn render_notice(app: &App) -> Element<'_, Message> {
         left_col = left_col.push(toggle_btn);
         if app.notice.details_open {
             left_col = left_col.push(
-                text(app.notice.details.clone())
+                text(app.notice.details.as_str())
                     .font(font_mono())
                     .size(12)
                     .color(COLOR_TEXT_SECONDARY),
@@ -458,7 +457,11 @@ fn render_ocr_view(app: &App, narrow: bool) -> Element<'_, Message> {
         false,
         app.can_choose_single(),
         if narrow { 44.0 } else { 46.0 },
-        "Scegli file o trascinalo nella finestra (Ctrl+O)",
+        if app.drop_supported() {
+            "Scegli file o trascinalo nella finestra (Ctrl+O)"
+        } else {
+            "Scegli file (Ctrl+O)"
+        },
         Message::ChooseSingleFile,
     );
 
@@ -547,7 +550,7 @@ fn render_ocr_view(app: &App, narrow: bool) -> Element<'_, Message> {
                 false,
                 app.can_save_single(),
                 44.0,
-                "Salva ogni pagina PDF come TXT",
+                "Salva ogni pagina come TXT",
                 Message::SaveSinglePages("txt".to_string()),
             ))
             .push(neu_button(
@@ -557,7 +560,7 @@ fn render_ocr_view(app: &App, narrow: bool) -> Element<'_, Message> {
                 false,
                 app.can_save_single(),
                 44.0,
-                "Salva ogni pagina PDF come Markdown",
+                "Salva ogni pagina come Markdown",
                 Message::SaveSinglePages("md".to_string()),
             ));
     }
@@ -568,7 +571,7 @@ fn render_ocr_view(app: &App, narrow: bool) -> Element<'_, Message> {
         app.can_copy_single(),
         false,
         "Copia testo (Ctrl+Shift+C)",
-        Message::CopyText(app.single_text.clone()),
+        Message::CopySingleText,
     ));
 
     let result_heading = column![
@@ -592,9 +595,9 @@ fn render_ocr_view(app: &App, narrow: bool) -> Element<'_, Message> {
     };
 
     let shown_text = if app.single_text.is_empty() {
-        "Nessun risultato.".to_string()
+        "Nessun risultato."
     } else {
-        app.single_text.clone()
+        app.single_text.as_str()
     };
 
     let result_panel = panel(
@@ -652,7 +655,11 @@ fn render_batch_view(app: &App, narrow: bool) -> Element<'_, Message> {
         false,
         app.is_idle(),
         44.0,
-        "Scegli file o trascinali nella finestra",
+        if app.drop_supported() {
+            "Scegli file o trascinali nella finestra"
+        } else {
+            "Scegli file"
+        },
         Message::ChooseBatchFiles,
     );
 
@@ -812,24 +819,28 @@ fn render_batch_view(app: &App, narrow: bool) -> Element<'_, Message> {
     col.push(results_panel).into()
 }
 
-fn render_batch_file_row<'a>(item: &BatchFileRow, idle: bool) -> Element<'a, Message> {
+fn render_batch_file_row<'a>(item: &BatchFileRow<'_>, idle: bool) -> Element<'a, Message> {
     let state_color = if item.active {
         COLOR_ACCENT
     } else {
         COLOR_TEXT_MUTED
     };
-    let path: PathBuf = item.path.clone();
     container(
         row![
             text(item.name.clone())
                 .size(14)
                 .color(COLOR_TEXT_SECONDARY)
                 .width(Length::Fill),
-            text(item.state.clone())
+            text(item.state)
                 .size(11)
                 .font(font_ui_semibold())
                 .color(state_color),
-            neu_compact_text_button("×", idle, "", Message::RemoveBatchFile(path)),
+            neu_compact_text_button(
+                "×",
+                idle,
+                "",
+                Message::RemoveBatchFile(item.path.to_path_buf())
+            ),
         ]
         .spacing(14)
         .align_y(Alignment::Center)
@@ -840,8 +851,8 @@ fn render_batch_file_row<'a>(item: &BatchFileRow, idle: bool) -> Element<'a, Mes
     .into()
 }
 
-fn render_batch_result_row<'a>(item: BatchResultRow, app: &App) -> Element<'a, Message> {
-    let open = app.open_batch_results.contains(&item.path);
+fn render_batch_result_row<'a>(item: BatchResultRow<'a>, app: &App) -> Element<'a, Message> {
+    let open = app.open_batch_results.contains(item.path);
     let tint = if item.ok || open {
         COLOR_ACCENT
     } else {
@@ -854,7 +865,7 @@ fn render_batch_result_row<'a>(item: BatchResultRow, app: &App) -> Element<'a, M
                 .font(font_ui_semibold())
                 .color(tint)
                 .width(Length::Fill),
-            text(if item.ok { "Completato" } else { "Errore" })
+            text(item.state)
                 .size(14)
                 .font(font_ui_semibold())
                 .color(tint),
@@ -865,7 +876,7 @@ fn render_batch_result_row<'a>(item: BatchResultRow, app: &App) -> Element<'a, M
     .padding([0.0, 16.0])
     .width(Length::Fill)
     .style(transparent_button_style)
-    .on_press(Message::ToggleBatchResult(item.path));
+    .on_press(Message::ToggleBatchResult(item.path.to_path_buf()));
 
     let mut col = column![header_btn].width(Length::Fill);
     if open {
@@ -925,7 +936,7 @@ fn render_logs_view(app: &App, narrow: bool) -> Element<'_, Message> {
             true,
             false,
             "Copia log",
-            Message::CopyText(app.log_text.clone()),
+            Message::CopyLog,
         ),
     ]
     .spacing(14)
@@ -937,7 +948,7 @@ fn render_logs_view(app: &App, narrow: bool) -> Element<'_, Message> {
             toolbar,
             Space::new().height(14.0),
             inset_text_view(
-                app.log_text.clone(),
+                app.log_text.as_str(),
                 12,
                 COLOR_TEXT_SECONDARY,
                 1.55,

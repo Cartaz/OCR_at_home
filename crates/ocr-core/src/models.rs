@@ -1,4 +1,4 @@
-//! Pure domain data models matching `core/models.py`.
+//! Pure domain data models.
 
 use std::path::PathBuf;
 
@@ -94,27 +94,14 @@ pub enum JobStatus {
     Cancelled,
 }
 
-impl JobStatus {
-    pub fn is_terminal(self) -> bool {
-        matches!(self, Self::Completed | Self::Failed | Self::Cancelled)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct OcrResult {
     pub text: String,
+    /// One entry per page of a multi-page document (PDF or TIFF), empty for single images.
     pub pages: Vec<String>,
+    /// Human-readable problems: truncated or unrecognized pages.
+    pub issues: Vec<String>,
     pub processing_time_ms: f64,
-}
-
-impl Default for OcrResult {
-    fn default() -> Self {
-        Self {
-            text: String::new(),
-            pages: Vec::new(),
-            processing_time_ms: 0.0,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

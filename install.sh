@@ -53,20 +53,49 @@ sycl_llama_works() {
     grep -Eiq '(^|[[:space:]])SYCL[0-9]+[[:space:]]*:' <<<"$output"
 }
 
+# Vero se il binario è stato compilato dalla revisione pinnata.
+llama_is_pinned() {
+    local bin="$1"
+    local lib_dir="$2"
+    [[ -x "$bin" ]] || return 1
+    local commit
+    commit="$(
+        LD_LIBRARY_PATH="$lib_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$bin" --version 2>&1 |
+            sed -nE 's/.*commit ([0-9a-f]{7,40}).*/\1/p;s/^version: [0-9]+ \(([0-9a-f]{7,40})\).*/\1/p' |
+            head -n1
+    )" || return 1
+    [[ -n "$commit" && "$LLAMA_CPP_COMMIT" == "$commit"* ]]
+}
+
+install_llama() {
+    local src_bin="$1"
+    local src_lib="$2"
+    local lib
+    # I file vengono sostituiti, mai sovrascritti: un server in esecuzione tiene i suoi.
+    shopt -s nullglob
+    for lib in "$src_lib"/libggml*.so* "$src_lib"/libllama*.so* "$src_lib"/libmtmd*.so*; do
+        cp -a --remove-destination "$lib" "$LLAMA_LIB_DIR/" || return 1
+    done
+    shopt -u nullglob
+    install -m755 "$src_bin/llama-server" "$LLAMA_BIN_DIR/llama-server"
+}
+
+# Copia il primo llama-server SYCL funzionante che supera anche il controllo "$1".
 copy_existing_sycl_llama() {
-    local src_prefix="$1"
-    if sycl_llama_works "$src_prefix/bin/llama-server" "$src_prefix/lib"; then
-        install -m755 "$src_prefix/bin/llama-server" "$LLAMA_BIN_DIR/llama-server"
-        shopt -s nullglob
-        for lib in "$src_prefix/lib"/libggml*.so* "$src_prefix/lib"/libllama*.so* "$src_prefix/lib"/libmtmd*.so*; do
-            cp -a "$lib" "$LLAMA_LIB_DIR/"
-        done
-        shopt -u nullglob
-        return 0
-    fi
+    local check="$1"
+    local prefix
+    for prefix in "$INSTALL_DIR/.venv" "$SCRIPT_DIR/.venv" \
+        "${XDG_DATA_HOME:-$HOME/.local/share}/glm-ocr"; do
+        if "$check" "$prefix/bin/llama-server" "$prefix/lib" \
+            && sycl_llama_works "$prefix/bin/llama-server" "$prefix/lib"; then
+            install_llama "$prefix/bin" "$prefix/lib"
+            return
+        fi
+    done
     return 1
 }
 
+# Chiamata in una condizione, dove `set -e` non vale: ogni passo controlla il proprio esito.
 build_sycl_llama() {
     if [[ ! -f /opt/intel/oneapi/setvars.sh ]]; then
         warn "Intel oneAPI non trovato: impossibile costruire il backend SYCL."
@@ -82,11 +111,11 @@ build_sycl_llama() {
     log "Compilazione llama.cpp SYCL (pinned a $LLAMA_CPP_COMMIT)"
     mkdir -p "$CACHE_DIR"
     if [[ ! -d "$LLAMA_SRC/.git" ]]; then
-        git clone --filter=blob:none "$LLAMA_CPP_REPO" "$LLAMA_SRC"
+        git clone --filter=blob:none "$LLAMA_CPP_REPO" "$LLAMA_SRC" || return 1
     fi
-    git -C "$LLAMA_SRC" fetch --depth 1 origin "$LLAMA_CPP_COMMIT"
-    git -C "$LLAMA_SRC" checkout --detach --force "$LLAMA_CPP_COMMIT"
-    git -C "$LLAMA_SRC" clean -fdx
+    git -C "$LLAMA_SRC" fetch --depth 1 origin "$LLAMA_CPP_COMMIT" || return 1
+    git -C "$LLAMA_SRC" checkout --detach --force "$LLAMA_CPP_COMMIT" || return 1
+    git -C "$LLAMA_SRC" clean -fdx || return 1
 
     rm -rf "$LLAMA_BUILD"
     local jobs="$(( ($(nproc) + 1) / 2 ))"
@@ -96,7 +125,7 @@ build_sycl_llama() {
         set -eo pipefail
         export OCL_ICD_FILENAMES=\"\${OCL_ICD_FILENAMES:-}\"
         export ZES_ENABLE_SYSMAN=1
-        source /opt/intel/oneapi/setvars.sh >/dev/null
+        source /opt/intel/oneapi/setvars.sh --force >/dev/null
         cmake -S '$LLAMA_SRC' -B '$LLAMA_BUILD' \
             -DGGML_SYCL=ON \
             -DCMAKE_C_COMPILER=icx \
@@ -104,28 +133,32 @@ build_sycl_llama() {
             -DCMAKE_BUILD_TYPE=Release \
             -DLLAMA_OPENSSL=OFF
         cmake --build '$LLAMA_BUILD' --config Release --target llama-server -j'$jobs'
-    "
+    " || return 1
 
-    install -m755 "$LLAMA_BUILD/bin/llama-server" "$LLAMA_BIN_DIR/llama-server"
-    shopt -s nullglob
-    for lib in "$LLAMA_BUILD/bin"/libggml*.so* "$LLAMA_BUILD/bin"/libllama*.so* "$LLAMA_BUILD/bin"/libmtmd*.so*; do
-        cp -a "$lib" "$LLAMA_LIB_DIR/"
-    done
-    shopt -u nullglob
+    # Il server installato viene sostituito solo da uno che funziona.
+    if ! llama_is_pinned "$LLAMA_BUILD/bin/llama-server" "$LLAMA_BUILD/bin" \
+        || ! sycl_llama_works "$LLAMA_BUILD/bin/llama-server" "$LLAMA_BUILD/bin"; then
+        warn "llama-server appena compilato non utilizzabile."
+        return 1
+    fi
+    install_llama "$LLAMA_BUILD/bin" "$LLAMA_BUILD/bin"
 }
 
-if sycl_llama_works "$LLAMA_BIN_DIR/llama-server" "$LLAMA_LIB_DIR"; then
+if llama_is_pinned "$LLAMA_BIN_DIR/llama-server" "$LLAMA_LIB_DIR" \
+    && sycl_llama_works "$LLAMA_BIN_DIR/llama-server" "$LLAMA_LIB_DIR"; then
     log "llama-server SYCL già presente in $LLAMA_BIN_DIR"
-elif copy_existing_sycl_llama "$INSTALL_DIR/.venv" \
-    || copy_existing_sycl_llama "$SCRIPT_DIR/.venv" \
-    || copy_existing_sycl_llama "${XDG_DATA_HOME:-$HOME/.local/share}/glm-ocr"; then
+elif copy_existing_sycl_llama llama_is_pinned; then
     log "llama-server SYCL esistente copiato in $INSTALL_DIR"
+elif build_sycl_llama \
+    && sycl_llama_works "$LLAMA_BIN_DIR/llama-server" "$LLAMA_LIB_DIR"; then
+    log "llama-server SYCL compilato in $LLAMA_BIN_DIR"
+elif sycl_llama_works "$LLAMA_BIN_DIR/llama-server" "$LLAMA_LIB_DIR" \
+    || copy_existing_sycl_llama sycl_llama_works; then
+    warn "llama-server funziona ma non è la revisione $LLAMA_CPP_COMMIT: mantenuto quello esistente."
 else
-    if ! build_sycl_llama || ! sycl_llama_works "$LLAMA_BIN_DIR/llama-server" "$LLAMA_LIB_DIR"; then
-        warn "Installazione interrotta: nessun llama-server SYCL funzionante disponibile."
-        warn "CPU e Vulkan non sono fallback consentiti da GLM OCR."
-        exit 1
-    fi
+    warn "Installazione interrotta: nessun llama-server SYCL funzionante disponibile."
+    warn "CPU e Vulkan non sono fallback consentiti da GLM OCR."
+    exit 1
 fi
 
 log "Integrazione desktop utente"
@@ -149,8 +182,9 @@ EOF
 if [[ -f "$SCRIPT_DIR/assets/icons/glm-ocr.svg" ]]; then
     install -m644 "$SCRIPT_DIR/assets/icons/glm-ocr.svg" "$ICON_DIR/glm-ocr.svg"
 fi
-command -v update-desktop-database >/dev/null 2>&1 && \
+if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "$DESKTOP_DIR" >/dev/null 2>&1 || true
+fi
 
 log "Installazione nativa Rust completata"
 printf 'Directory installazione:\n  %s\n' "$INSTALL_DIR"

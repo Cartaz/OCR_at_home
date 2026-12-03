@@ -1,4 +1,4 @@
-//! Pixel-faithful Dark Neumorphism widgets mirroring `ui/qml/components/*.qml`.
+//! Dark Neumorphism widgets.
 
 use iced::widget::{
     Space, button, checkbox, column, container, pick_list, row, scrollable, text, text_input,
@@ -775,7 +775,7 @@ pub fn scrollbar_style(theme: &iced::Theme, status: scrollable::Status) -> scrol
 }
 
 pub fn inset_text_view<'a, Message: 'a>(
-    content_text: String,
+    content_text: &'a str,
     pixel_size: u32,
     text_color: Color,
     line_height_factor: f32,

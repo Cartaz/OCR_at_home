@@ -65,7 +65,7 @@ mod tests {
         );
     }
 
-    // --- settings tests (ported from test_settings.py) ---------------------
+    // --- settings tests ---------------------
 
     #[test]
     fn settings_patch_validates_and_normalizes() {
@@ -168,7 +168,7 @@ mod tests {
         }
     }
 
-    // --- output_writer tests (ported from test_output_writer.py) -----------
+    // --- output_writer tests -----------
 
     #[test]
     fn output_writer_safe_stem_and_collision_free_hardlink() {
@@ -251,7 +251,7 @@ mod tests {
         assert_eq!(fs::read_dir(dir2.path()).unwrap().count(), 0);
     }
 
-    // --- input_staging tests (ported from test_input_staging.py) -----------
+    // --- input_staging tests -----------
 
     #[test]
     fn input_staging_session_lock_and_orphan_purge() {
@@ -290,7 +290,7 @@ mod tests {
         fresh.shutdown();
     }
 
-    // --- log_reader tests (ported from test_log_reader.py) -----------------
+    // --- log_reader tests -----------------
 
     #[test]
     fn log_reader_bounded_tail_drops_partial_first_line() {
@@ -387,17 +387,23 @@ mod tests {
             if let Some(tok) = cancel_token {
                 tok.check()?;
             }
+            match image_path.file_stem().and_then(|s| s.to_str()) {
+                Some("panic") => panic!("decoder bug"),
+                Some("broken") => return Err(OcrError::processing("broken", "illeggibile")),
+                _ => {}
+            }
             if image_path.extension().and_then(|e| e.to_str()) == Some("pdf") {
                 Ok(OcrResult {
                     text: "a\n\nb".to_string(),
                     pages: vec!["a".to_string(), "b".to_string()],
                     processing_time_ms: 5.0,
+                    ..Default::default()
                 })
             } else {
                 Ok(OcrResult {
                     text: "ok".to_string(),
-                    pages: Vec::new(),
                     processing_time_ms: 2.0,
+                    ..Default::default()
                 })
             }
         }
@@ -534,5 +540,166 @@ mod tests {
         ));
         assert!(!ctrl.model_ready());
         ctrl.shutdown();
+    }
+
+    fn record_events(ctrl: &AppController) -> Arc<Mutex<Vec<AppEvent>>> {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&events);
+        ctrl.bus().subscribe(move |ev| {
+            sink.lock().unwrap().push(ev.clone());
+        });
+        events
+    }
+
+    fn wait_idle(ctrl: &AppController) {
+        assert!(wait_until(
+            || ctrl.operation() == OperationKind::Idle,
+            Duration::from_secs(2)
+        ));
+    }
+
+    #[test]
+    fn single_ocr_accepts_accented_file_names() {
+        let (ctrl, _) = make_controller(Settings::default(), true);
+        for name in ["scansione12è.png", "è.png", "日本語のファイル名.png"] {
+            ctrl.start_ocr(PathBuf::from(name)).unwrap();
+            wait_idle(&ctrl);
+        }
+        ctrl.shutdown();
+    }
+
+    #[test]
+    fn backend_panic_becomes_an_ordinary_failure() {
+        let (ctrl, _) = make_controller(Settings::default(), true);
+        let events = record_events(&ctrl);
+
+        ctrl.start_ocr(PathBuf::from("panic.png")).unwrap();
+        wait_idle(&ctrl);
+        assert!(events.lock().unwrap().iter().any(|ev| matches!(
+            ev,
+            AppEvent::OcrFailed { error, .. } if error.contains("decoder bug")
+        )));
+
+        // The engine is still usable afterwards.
+        ctrl.start_ocr(PathBuf::from("ok.png")).unwrap();
+        wait_idle(&ctrl);
+        assert!(
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|ev| matches!(ev, AppEvent::OcrCompleted { .. }))
+        );
+        ctrl.shutdown();
+    }
+
+    #[test]
+    fn partially_failed_batch_still_reports_saved_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = Settings {
+            output_dir: dir.path().to_string_lossy().into_owned(),
+            batch_auto_save: true,
+            ..Default::default()
+        };
+        let (ctrl, _) = make_controller(settings, true);
+        let events = record_events(&ctrl);
+        ctrl.run_batch(vec![PathBuf::from("ok.png"), PathBuf::from("broken.png")])
+            .unwrap();
+        wait_idle(&ctrl);
+        assert!(events.lock().unwrap().iter().any(|ev| matches!(
+            ev,
+            AppEvent::BatchOutputSummary {
+                completed: false,
+                saved: 1,
+                failed: 0,
+                ..
+            }
+        )));
+        ctrl.shutdown();
+    }
+
+    #[test]
+    fn load_superseded_by_shutdown_discards_its_backend() {
+        let shared = Arc::new(FakeBackendState {
+            init_calls: AtomicUsize::new(0),
+            shutdown_calls: AtomicUsize::new(0),
+            allow_init: AtomicBool::new(false),
+            allow_process: AtomicBool::new(true),
+            process_started: AtomicBool::new(false),
+            init_started: AtomicBool::new(false),
+        });
+        let for_factory = Arc::clone(&shared);
+        let engine = Arc::new(OcrEngine::new(Arc::new(move || {
+            Box::new(FakeBackend {
+                shared: Arc::clone(&for_factory),
+            })
+        })));
+        let loader = {
+            let engine = Arc::clone(&engine);
+            thread::spawn(move || engine.initialize(None))
+        };
+        assert!(wait_until(
+            || shared.init_started.load(Ordering::SeqCst),
+            Duration::from_secs(2)
+        ));
+        engine.shutdown();
+        shared.allow_init.store(true, Ordering::SeqCst);
+
+        assert!(matches!(
+            loader.join().unwrap(),
+            Err(OcrError::OperationCancelled)
+        ));
+        assert!(!engine.is_initialized());
+        assert_eq!(shared.shutdown_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn panicking_hardware_probe_does_not_block_later_probes() {
+        struct PanickingProbe;
+        impl HardwareProbe for PanickingProbe {
+            fn probe(&self) -> BackendStatus {
+                panic!("probe bug");
+            }
+        }
+        let bus = EventBus::new();
+        let failures = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&failures);
+        bus.subscribe(move |event| {
+            if matches!(event, AppEvent::BackendInitializationFailed { .. }) {
+                counter.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        let engine = Arc::new(OcrEngine::new(Arc::new(|| -> Box<dyn OcrBackend> {
+            unreachable!("no backend needed")
+        })));
+        let ctrl = AppController::with_saver(
+            Settings::default(),
+            Arc::new(|_| Ok(())),
+            bus,
+            engine,
+            Arc::new(PanickingProbe),
+        );
+        for expected in 1..=2 {
+            assert!(ctrl.request_hardware_refresh().unwrap());
+            assert!(wait_until(
+                || failures.load(Ordering::SeqCst) == expected,
+                Duration::from_secs(2)
+            ));
+        }
+    }
+
+    #[test]
+    fn controller_shutdown_interrupts_running_ocr() {
+        let (ctrl, shared) = make_controller(Settings::default(), true);
+        shared.allow_process.store(false, Ordering::SeqCst);
+        ctrl.start_ocr(PathBuf::from("page.png")).unwrap();
+        let started = Instant::now();
+        ctrl.shutdown();
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(shared.shutdown_calls.load(Ordering::SeqCst), 1);
+        assert!(matches!(
+            ctrl.start_ocr(PathBuf::from("page.png")),
+            Err(OcrError::EngineNotInitialized)
+        ));
     }
 }

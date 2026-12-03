@@ -1,4 +1,4 @@
-//! Session-owned transient input staging (clipboard PNGs) matching `core/input_staging.py`.
+//! Session-owned transient input staging (clipboard PNGs).
 
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;

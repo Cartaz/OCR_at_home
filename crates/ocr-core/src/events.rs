@@ -1,4 +1,4 @@
-//! Thread-safe typed event bus mirroring `core/event_bus.py` and `ui/event_bridge.py`.
+//! Thread-safe typed event bus.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -12,10 +12,6 @@ pub enum AppEvent {
         available: bool,
         label: String,
     },
-    HardwareRefreshStarted,
-    HardwareRefreshFailed {
-        error: String,
-    },
     BackendInitializationFailed {
         error: String,
     },
@@ -27,6 +23,8 @@ pub enum AppEvent {
     ModelLoadProgress {
         message: String,
     },
+    /// The server of a loaded model died; the next OCR restarts it.
+    ServerLost,
     ModelLoadCancelled,
     ModelLoadFailed {
         error: String,
@@ -34,9 +32,6 @@ pub enum AppEvent {
     ModelUnloading,
     ModelUnloaded {
         reason: String,
-    },
-    ModelUnloadFailed {
-        error: String,
     },
     QueuedOperationFailed {
         kind: String,
@@ -57,8 +52,9 @@ pub enum AppEvent {
         image_path: PathBuf,
         text: String,
         pages: Vec<String>,
+        /// Human-readable problems: truncated or unrecognized pages.
+        issues: Vec<String>,
         time_ms: f64,
-        is_pdf: bool,
     },
     OcrCancelled {
         mode: OcrMode,
@@ -109,6 +105,7 @@ pub enum AppEvent {
         task_id: String,
         text: String,
         pages: Vec<String>,
+        issues: Vec<String>,
         image_path: PathBuf,
     },
     BatchTaskFailed {
@@ -133,17 +130,13 @@ pub enum AppEvent {
         failed: usize,
         total: usize,
     },
-    BatchOutputSaved {
-        image_path: PathBuf,
-        path: PathBuf,
-        page_paths: Vec<PathBuf>,
-    },
     BatchOutputSaveFailed {
         image_path: Option<PathBuf>,
         error: String,
-        combined_path: Option<PathBuf>,
     },
     BatchOutputSummary {
+        /// False when the batch was cancelled or some documents failed.
+        completed: bool,
         saved: usize,
         failed: usize,
         output_dir: String,

@@ -1,16 +1,19 @@
-//! Discovery of `llama-server` and SYCL device probing matching `core/llama_gpu_detect.py`.
+//! Discovery of `llama-server` and SYCL device probing.
 //!
 //! The single source of truth is `llama-server --list-devices`.
 
 use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::LazyLock;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use ocr_core::cancellation::CancellationToken;
 use ocr_core::engine::HardwareProbe;
+use ocr_core::errors::OcrError;
 use ocr_core::models::BackendStatus;
+use ocr_image::run_bounded;
 use regex::Regex;
 use suite_process::build_sycl_env;
 
@@ -31,67 +34,60 @@ fn is_executable(path: &Path) -> bool {
 ///
 /// Order:
 /// 1. `$GLM_OCR_LLAMA_SERVER` explicit override (if executable)
-/// 2. `$XDG_DATA_HOME/glm-ocr/bin/llama-server` (native Rust install location)
-/// 3. `<exe_dir>/llama-server`
-/// 4. `<cwd>/.venv/bin/llama-server` and `<exe_dir>/../.venv/bin/llama-server`
-/// 5. `~/Programmi/OCR_at_home/.venv/bin/llama-server` (existing user install compatibility)
-/// 6. `llama-server` in `$PATH`
+/// 2. `bin/llama-server` next to the running executable (`install.sh` layout)
+/// 3. `$XDG_DATA_HOME/glm-ocr/bin/llama-server`
+/// 4. `~/Programmi/OCR_at_home/bin/llama-server` (default `install.sh` location)
+/// 5. `llama-server` next to the running executable, then in `$PATH`
 pub fn find_llama_server() -> Option<PathBuf> {
-    if let Some(override_path) = std::env::var_os("GLM_OCR_LLAMA_SERVER") {
-        let p = PathBuf::from(override_path);
-        if is_executable(&p) {
-            return Some(p);
-        }
-    }
+    let exe_dir = std::env::current_exe()
+        .map(|exe| std::fs::canonicalize(&exe).unwrap_or(exe))
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty());
+    server_candidates(
+        var("GLM_OCR_LLAMA_SERVER").map(PathBuf::from),
+        exe_dir,
+        data_dir(),
+        var("HOME").map(PathBuf::from),
+        var("PATH"),
+    )
+    .into_iter()
+    .find(|candidate| is_executable(candidate))
+}
 
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let xdg_data = std::env::var_os("XDG_DATA_HOME")
+/// Returns every location to search, highest priority first.
+fn server_candidates(
+    override_path: Option<PathBuf>,
+    exe_dir: Option<PathBuf>,
+    data_dir: Option<PathBuf>,
+    home: Option<PathBuf>,
+    path_var: Option<std::ffi::OsString>,
+) -> Vec<PathBuf> {
+    let mut candidates: Vec<PathBuf> = override_path.into_iter().collect();
+    if let Some(dir) = &exe_dir {
+        candidates.push(dir.join("bin/llama-server"));
+    }
+    if let Some(dir) = data_dir {
+        candidates.push(dir.join("glm-ocr/bin/llama-server"));
+    }
+    if let Some(home) = home {
+        candidates.push(home.join("Programmi/OCR_at_home/bin/llama-server"));
+    }
+    // In /usr/bin this may be any system build: private SYCL installs come first.
+    if let Some(dir) = exe_dir {
+        candidates.push(dir.join("llama-server"));
+    }
+    if let Some(path_var) = path_var {
+        candidates.extend(std::env::split_paths(&path_var).map(|dir| dir.join("llama-server")));
+    }
+    candidates
+}
+
+fn data_dir() -> Option<PathBuf> {
+    std::env::var_os("XDG_DATA_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
-        .or_else(|| home.as_ref().map(|h| h.join(".local/share")));
-
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Some(data_dir) = &xdg_data {
-        candidates.push(data_dir.join("glm-ocr/bin/llama-server"));
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        let resolved_exe = std::fs::canonicalize(&exe).unwrap_or(exe);
-        if let Some(dir) = resolved_exe.parent() {
-            candidates.push(dir.join("bin/llama-server"));
-            candidates.push(dir.join("llama-server"));
-            if let Some(parent) = dir.parent() {
-                candidates.push(parent.join(".venv/bin/llama-server"));
-                if let Some(grand) = parent.parent() {
-                    candidates.push(grand.join(".venv/bin/llama-server"));
-                }
-            }
-        }
-    }
-    if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd.join("bin/llama-server"));
-        candidates.push(cwd.join(".venv/bin/llama-server"));
-    }
-    if let Some(h) = &home {
-        candidates.push(h.join("Programmi/OCR_at_home/bin/llama-server"));
-        candidates.push(h.join("Programmi/OCR_at_home/.venv/bin/llama-server"));
-    }
-
-    for candidate in candidates {
-        if is_executable(&candidate) {
-            return Some(candidate);
-        }
-    }
-
-    // Fallback to PATH.
-    if let Some(path_var) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            let p = dir.join("llama-server");
-            if is_executable(&p) {
-                return Some(p);
-            }
-        }
-    }
-    None
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
 }
 
 /// Builds the isolated SYCL runtime environment for invoking `server_path`.
@@ -110,12 +106,8 @@ pub fn sycl_runtime_env_for(server_path: Option<&Path>) -> HashMap<String, Strin
             extra_libs.push(bin_dir.to_path_buf());
         }
     }
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-        let data_lib = std::env::var_os("XDG_DATA_HOME")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".local/share"))
-            .join("glm-ocr/lib");
+    if let Some(data_dir) = data_dir() {
+        let data_lib = data_dir.join("glm-ocr/lib");
         if data_lib.is_dir() {
             extra_libs.push(data_lib);
         }
@@ -140,58 +132,36 @@ pub fn parse_sycl_devices(output: &str) -> Vec<String> {
 }
 
 /// Executes `<server_path> --list-devices` with bounded timeout and returns SYCL devices.
-pub fn list_sycl_devices(server_path: &Path) -> Vec<String> {
-    let env = sycl_runtime_env_for(Some(server_path));
-    let mut child = match Command::new(server_path)
+/// Fails only on cancellation.
+pub fn list_sycl_devices(
+    server_path: &Path,
+    cancel_token: Option<&CancellationToken>,
+) -> Result<Vec<String>, OcrError> {
+    let mut command = Command::new(server_path);
+    command
         .arg("--list-devices")
         .env_clear()
-        .envs(&env)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-    {
-        Ok(c) => c,
+        .envs(sycl_runtime_env_for(Some(server_path)));
+    let output = match run_bounded(command, PROBE_TIMEOUT, cancel_token) {
+        Ok(output) => output,
+        Err(OcrError::OperationCancelled) => return Err(OcrError::OperationCancelled),
         Err(err) => {
-            tracing::warn!("llama-server --list-devices non eseguibile: {err}");
-            return Vec::new();
+            tracing::warn!("llama-server --list-devices non riuscito: {err}");
+            return Ok(Vec::new());
         }
-    };
-
-    let deadline = Instant::now() + PROBE_TIMEOUT;
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    tracing::warn!("llama-server --list-devices timeout dopo 15s");
-                    return Vec::new();
-                }
-                std::thread::sleep(Duration::from_millis(25));
-            }
-            Err(err) => {
-                tracing::warn!("Errore attesa llama-server --list-devices: {err}");
-                return Vec::new();
-            }
-        }
-    }
-
-    let Ok(output) = child.wait_with_output() else {
-        return Vec::new();
     };
     if !output.status.success() {
         tracing::warn!(
             "llama-server --list-devices terminato con codice {:?}",
             output.status.code()
         );
-        return Vec::new();
+        return Ok(Vec::new());
     }
 
     let mut combined = String::from_utf8_lossy(&output.stdout).into_owned();
+    combined.push('\n');
     combined.push_str(&String::from_utf8_lossy(&output.stderr));
-    parse_sycl_devices(&combined)
+    Ok(parse_sycl_devices(&combined))
 }
 
 /// Production `HardwareProbe` querying `llama-server --list-devices`.
@@ -203,7 +173,7 @@ impl HardwareProbe for SyclHardwareProbe {
         let Some(server_path) = find_llama_server() else {
             return BackendStatus::new(false, "llama.cpp + SYCL (llama-server non installato)");
         };
-        let devices = list_sycl_devices(&server_path);
+        let devices = list_sycl_devices(&server_path, None).unwrap_or_default();
         if let Some(first) = devices.first() {
             BackendStatus::new(true, format!("llama.cpp + {first}"))
         } else {
@@ -212,5 +182,33 @@ impl HardwareProbe for SyclHardwareProbe {
                 "llama.cpp presente, ma nessun device SYCL disponibile",
             )
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn private_installs_win_over_system_ones() {
+        let candidates = server_candidates(
+            Some("/override".into()),
+            Some("/opt/app".into()),
+            Some("/data".into()),
+            Some("/home/u".into()),
+            Some("/usr/local/bin:/usr/bin".into()),
+        );
+        let expected: Vec<PathBuf> = [
+            "/override",
+            "/opt/app/bin/llama-server",
+            "/data/glm-ocr/bin/llama-server",
+            "/home/u/Programmi/OCR_at_home/bin/llama-server",
+            "/opt/app/llama-server",
+            "/usr/local/bin/llama-server",
+            "/usr/bin/llama-server",
+        ]
+        .map(PathBuf::from)
+        .to_vec();
+        assert_eq!(candidates, expected);
     }
 }

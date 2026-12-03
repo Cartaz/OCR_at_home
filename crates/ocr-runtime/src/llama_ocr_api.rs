@@ -1,27 +1,26 @@
-//! Local `llama-server` REST OCR client matching `core/llama_ocr_api.py`.
+//! Local `llama-server` REST OCR client.
 
-use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use image::DynamicImage;
 use ocr_core::cancellation::CancellationToken;
 use ocr_core::constants::{
-    LLAMA_HTTP_TIMEOUT_S, LLAMA_JPEG_QUALITY, LLAMA_MAX_IMAGE_DIM, LLAMA_MAX_TOKENS, LLAMA_PDF_DPI,
+    LLAMA_HTTP_TIMEOUT_S, LLAMA_JPEG_QUALITY, LLAMA_MAX_IMAGE_DIM, LLAMA_MAX_TOKENS,
 };
 use ocr_core::errors::OcrError;
-use ocr_core::events::{AppEvent, EventBus};
-use ocr_core::models::OcrMode;
-use ocr_image::{
-    PreprocessMode, apply_mode, inspect_pdf, load_image, prepare_image_payload, render_pdf_page,
-};
+use ocr_image::prepare_image_payload;
 use serde_json::{Value, json};
 
-pub const PROMPT_LEGACY_OCR: &str = "OCR";
-pub const PROMPT_TEXT_RECOGNITION: &str = "Text Recognition:";
-pub const PROMPT_TABLE_RECOGNITION: &str = "Table Recognition:";
-pub const PROMPT_FORMULA_RECOGNITION: &str = "Formula Recognition:";
-pub const OCR_PROMPT: &str = PROMPT_TEXT_RECOGNITION;
+pub const OCR_PROMPT: &str = "Text Recognition:";
+
+/// Text returned by the model for one image.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecognizedText {
+    pub text: String,
+    /// The generation stopped at the token limit: the end of the page is missing.
+    pub truncated: bool,
+}
 
 /// Distinguishes connection/crash failures (retryable) from timeouts and protocol errors.
 #[derive(Debug, thiserror::Error)]
@@ -54,8 +53,6 @@ impl ApiError {
 #[derive(Debug, Clone)]
 pub struct InferenceOptions {
     pub prompt: String,
-    pub preprocessing_mode: PreprocessMode,
-    pub pdf_dpi: u32,
     pub max_image_dim: u32,
     pub jpeg_quality: u8,
     pub cache_prompt: Option<bool>,
@@ -66,8 +63,6 @@ impl Default for InferenceOptions {
     fn default() -> Self {
         Self {
             prompt: OCR_PROMPT.to_string(),
-            preprocessing_mode: PreprocessMode::Full,
-            pdf_dpi: LLAMA_PDF_DPI,
             max_image_dim: LLAMA_MAX_IMAGE_DIM,
             jpeg_quality: LLAMA_JPEG_QUALITY,
             cache_prompt: None,
@@ -111,7 +106,7 @@ pub fn ocr_image_api(
     server_url: &str,
     opts: &InferenceOptions,
     cancel_token: Option<&CancellationToken>,
-) -> Result<String, ApiError> {
+) -> Result<RecognizedText, ApiError> {
     if let Some(tok) = cancel_token
         && tok.is_cancelled()
     {
@@ -145,9 +140,11 @@ async fn post_completions_async(
     payload: &Value,
     timeout_s: u64,
     cancel_token: Option<&CancellationToken>,
-) -> Result<String, ApiError> {
+) -> Result<RecognizedText, ApiError> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(timeout_s))
+        // The page must only ever reach the local server.
+        .no_proxy()
         .build()
         .map_err(|e| ApiError::Other(e.to_string()))?;
 
@@ -179,7 +176,7 @@ async fn post_completions_async(
                         return Err(ApiError::Cancelled);
                     }
                     if err.is_timeout() {
-                        // A slow generation is NOT a crashed server: never restart on timeout.
+                        // A slow generation is not a crashed server: the request is not retried.
                         return Err(ApiError::Timeout(timeout_s));
                     }
                     return Err(ApiError::Connection(err.to_string()));
@@ -220,9 +217,8 @@ async fn post_completions_async(
 
         let json: Value = serde_json::from_slice(&body_bytes)
             .map_err(|e| ApiError::Other(format!("Risposta non JSON da llama-server: {e}")))?;
-        let text = json
-            .get("choices")
-            .and_then(|c| c.get(0))
+        let choice = json.get("choices").and_then(|c| c.get(0));
+        let text = choice
             .and_then(|c| c.get("message"))
             .and_then(|m| m.get("content"))
             .and_then(Value::as_str)
@@ -234,7 +230,13 @@ async fn post_completions_async(
             })?;
 
         log_timings(&json, started.elapsed().as_secs_f64());
-        Ok(text.trim().to_string())
+        Ok(RecognizedText {
+            text: text.trim().to_string(),
+            truncated: choice
+                .and_then(|c| c.get("finish_reason"))
+                .and_then(Value::as_str)
+                == Some("length"),
+        })
     }
     .await;
 
@@ -302,75 +304,4 @@ fn log_timings(json: &Value, elapsed_s: f64) {
              (server timings non disponibili)"
         );
     }
-}
-
-pub fn ocr_single_image(
-    image_path: &Path,
-    server_url: &str,
-    opts: &InferenceOptions,
-    cancel_token: Option<&CancellationToken>,
-) -> Result<String, ApiError> {
-    if cancel_token.is_some_and(CancellationToken::is_cancelled) {
-        return Err(ApiError::Cancelled);
-    }
-    let img = load_image(image_path)?;
-    let img = apply_mode(img, opts.preprocessing_mode);
-    if cancel_token.is_some_and(CancellationToken::is_cancelled) {
-        return Err(ApiError::Cancelled);
-    }
-    ocr_image_api(&img, server_url, opts, cancel_token)
-}
-
-pub fn ocr_pdf(
-    pdf_path: &Path,
-    server_url: &str,
-    opts: &InferenceOptions,
-    cancel_token: Option<&CancellationToken>,
-    emit_events: bool,
-    event_mode: OcrMode,
-    bus: Option<&EventBus>,
-) -> Result<Vec<String>, ApiError> {
-    if !(72..=600).contains(&opts.pdf_dpi) {
-        return Err(ApiError::Core(OcrError::InvalidValue(
-            "pdf_dpi deve essere compreso tra 72 e 600".to_string(),
-        )));
-    }
-    let total_pages = inspect_pdf(pdf_path)?;
-    let mut pages = Vec::with_capacity(total_pages);
-
-    for page_num in 1..=total_pages {
-        if cancel_token.is_some_and(CancellationToken::is_cancelled) {
-            return Err(ApiError::Cancelled);
-        }
-        if emit_events && let Some(b) = bus {
-            b.emit(AppEvent::PdfProgress {
-                mode: event_mode,
-                page_num,
-                total_pages,
-                pdf_path: pdf_path.to_path_buf(),
-            });
-        }
-
-        let page_img =
-            render_pdf_page(pdf_path, page_num, total_pages, opts.pdf_dpi, cancel_token)?;
-        let processed = apply_mode(page_img, opts.preprocessing_mode);
-        let text = ocr_image_api(&processed, server_url, opts, cancel_token)?;
-        drop(processed);
-
-        if cancel_token.is_some_and(CancellationToken::is_cancelled) {
-            return Err(ApiError::Cancelled);
-        }
-        pages.push(text.clone());
-        if emit_events && let Some(b) = bus {
-            b.emit(AppEvent::PdfPageCompleted {
-                mode: event_mode,
-                page_num,
-                total_pages,
-                text,
-                pdf_path: pdf_path.to_path_buf(),
-            });
-        }
-    }
-
-    Ok(pages)
 }

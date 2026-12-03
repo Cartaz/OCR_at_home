@@ -1,4 +1,4 @@
-//! Bounded tail reader for application logs matching `core/log_reader.py`.
+//! Bounded tail reader for application logs.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};

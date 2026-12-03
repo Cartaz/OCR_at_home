@@ -68,7 +68,7 @@ pub fn status_dot<'a, Message: 'a>(active: bool) -> Element<'a, Message> {
     } else {
         CssNeuPreset::InsetSmall
     };
-    css_neu_surface(Space::new(8.0, 8.0), preset)
+    css_neu_surface(Space::new().width(8.0).height(8.0), preset)
         .radius(4.0)
         .color(color)
         .width(Length::Fixed(8.0))
@@ -137,7 +137,7 @@ pub fn meta_text<'a, Message: 'a>(label: impl Into<String>) -> Element<'a, Messa
 }
 
 pub fn hairline<'a, Message: 'a>() -> Element<'a, Message> {
-    container(Space::new(Length::Fill, Length::Fixed(1.0)))
+    container(Space::new().width(Length::Fill).height(Length::Fixed(1.0)))
         .style(|_| container::Style {
             background: Some(Background::Color(COLOR_HAIRLINE)),
             ..Default::default()
@@ -196,7 +196,7 @@ pub fn progress_block<'a, Message: 'a>(
     let clamped = value.clamp(0.0, 1.0);
     let header = row![
         text(label).size(12).color(COLOR_TEXT_SECONDARY),
-        Space::with_width(Length::Fill),
+        Space::new().width(Length::Fill),
         text(value_text).size(12).color(COLOR_TEXT_SECONDARY),
     ]
     .width(Length::Fill);
@@ -206,10 +206,13 @@ pub fn progress_block<'a, Message: 'a>(
     let empty_portions = 1000u16.saturating_sub(filled_portions);
 
     let bar_inner: Element<'a, Message> = if filled_portions == 0 {
-        Space::new(Length::Fill, Length::Fixed(12.0)).into()
+        Space::new()
+            .width(Length::Fill)
+            .height(Length::Fixed(12.0))
+            .into()
     } else if empty_portions == 0 {
         css_neu_surface(
-            Space::new(Length::Fill, Length::Fixed(12.0)),
+            Space::new().width(Length::Fill).height(Length::Fixed(12.0)),
             CssNeuPreset::ProgressGlow,
         )
         .radius(6.0)
@@ -220,14 +223,14 @@ pub fn progress_block<'a, Message: 'a>(
     } else {
         row![
             css_neu_surface(
-                Space::new(Length::Fill, Length::Fixed(12.0)),
+                Space::new().width(Length::Fill).height(Length::Fixed(12.0)),
                 CssNeuPreset::ProgressGlow
             )
             .radius(6.0)
             .color(COLOR_ACCENT)
             .width(Length::FillPortion(filled_portions))
             .height(Length::Fixed(12.0)),
-            Space::with_width(Length::FillPortion(empty_portions)),
+            Space::new().width(Length::FillPortion(empty_portions)),
         ]
         .width(Length::Fill)
         .height(Length::Fixed(12.0))
@@ -256,6 +259,7 @@ pub fn transparent_button_style(_theme: &iced::Theme, _status: button::Status) -
         text_color: COLOR_TEXT_SECONDARY,
         border: Border::default(),
         shadow: Shadow::default(),
+        snap: false,
     }
 }
 
@@ -518,19 +522,19 @@ pub fn neu_toggle<'a, Message: Clone + 'a>(
         CssNeuPreset::RaisedSoft
     };
 
-    let knob = css_neu_surface(Space::new(20.0, 20.0), knob_preset)
+    let knob = css_neu_surface(Space::new().width(20.0).height(20.0), knob_preset)
         .radius(10.0)
         .color(knob_color)
         .width(Length::Fixed(20.0))
         .height(Length::Fixed(20.0));
 
     let inner = if checked {
-        row![Space::with_width(Length::Fixed(29.0)), knob]
+        row![Space::new().width(Length::Fixed(29.0)), knob]
             .align_y(Alignment::Center)
             .width(Length::Fixed(54.0))
             .height(Length::Fixed(30.0))
     } else {
-        row![Space::with_width(Length::Fixed(5.0)), knob]
+        row![Space::new().width(Length::Fixed(5.0)), knob]
             .align_y(Alignment::Center)
             .width(Length::Fixed(54.0))
             .height(Length::Fixed(30.0))
@@ -568,7 +572,7 @@ pub fn setting_row<'a, Message: Clone + 'a>(
             .spacing(20)
             .align_y(Alignment::Center)
             .width(Length::Fill),
-        Space::with_height(18.0),
+        Space::new().height(18.0),
         hairline(),
     ]
     .width(Length::Fill)
@@ -578,7 +582,7 @@ pub fn setting_row<'a, Message: Clone + 'a>(
 pub fn neu_text_input<'a, Message: Clone + 'a>(
     value: &str,
     placeholder: &str,
-    id: text_input::Id,
+    id: iced::widget::Id,
     on_input: impl Fn(String) -> Message + 'a,
 ) -> Element<'a, Message> {
     let input = text_input(placeholder, value)
@@ -647,7 +651,7 @@ where
             })
             .width(Length::Fill)
             .style(|_theme, status| {
-                let opened = matches!(status, pick_list::Status::Opened);
+                let opened = matches!(status, pick_list::Status::Opened { .. });
                 pick_list::Style {
                     text_color: COLOR_SELECT_TEXT,
                     placeholder_color: COLOR_TEXT_MUTED,
@@ -674,6 +678,7 @@ where
                 text_color: COLOR_SELECT_TEXT,
                 selected_text_color: COLOR_ACCENT,
                 selected_background: Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.04)),
+                shadow: Shadow::default(),
             })
             .into()
     } else {
@@ -681,7 +686,7 @@ where
         container(
             row![
                 text(label).size(14).color(COLOR_SELECT_TEXT),
-                Space::with_width(Length::Fill),
+                Space::new().width(Length::Fill),
                 text("⌄").size(16).color(COLOR_ACCENT),
             ]
             .align_y(Alignment::Center),
@@ -706,7 +711,8 @@ pub fn neu_checkbox<'a, Message: Clone + 'a>(
     checked: bool,
     on_toggle: impl Fn(bool) -> Message + 'a,
 ) -> Element<'a, Message> {
-    checkbox(label, checked)
+    checkbox(checked)
+        .label(label)
         .size(16)
         .spacing(9)
         .text_size(14)
@@ -740,18 +746,18 @@ pub fn neu_checkbox<'a, Message: Clone + 'a>(
         .into()
 }
 
-pub fn scrollbar_style(_theme: &iced::Theme, status: scrollable::Status) -> scrollable::Style {
+pub fn scrollbar_style(theme: &iced::Theme, status: scrollable::Status) -> scrollable::Style {
     let scroller_color = match status {
         scrollable::Status::Hovered { .. } | scrollable::Status::Dragged { .. } => {
             COLOR_SCROLL_THUMB_HOVER
         }
-        scrollable::Status::Active => COLOR_SCROLL_THUMB,
+        scrollable::Status::Active { .. } => COLOR_SCROLL_THUMB,
     };
     let rail = scrollable::Rail {
         background: None,
         border: Border::default(),
         scroller: scrollable::Scroller {
-            color: scroller_color,
+            background: Background::Color(scroller_color),
             border: Border {
                 color: Color::TRANSPARENT,
                 width: 0.0,
@@ -764,16 +770,17 @@ pub fn scrollbar_style(_theme: &iced::Theme, status: scrollable::Status) -> scro
         vertical_rail: rail,
         horizontal_rail: rail,
         gap: None,
+        auto_scroll: scrollable::default(theme, status).auto_scroll,
     }
 }
 
 pub fn inset_text_view<'a, Message: 'a>(
     content_text: String,
-    pixel_size: u16,
+    pixel_size: u32,
     text_color: Color,
     line_height_factor: f32,
     height: f32,
-    scroll_id: Option<scrollable::Id>,
+    scroll_id: Option<iced::widget::Id>,
 ) -> Element<'a, Message> {
     let body = container(
         text(content_text)

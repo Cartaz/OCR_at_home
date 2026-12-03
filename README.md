@@ -15,7 +15,7 @@ The supported production path is:
 
 ## Install
 
-From a clean checkout (with `rust-suite-common` cloned beside `OCR_at_home`):
+From a clean checkout:
 
 ```bash
 chmod +x install.sh

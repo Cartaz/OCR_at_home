@@ -17,13 +17,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          path: OCR_at_home
-
-      - uses: actions/checkout@v4
-        with:
-          repository: Cartaz/rust-suite-common
-          path: rust-suite-common
 
       - name: Install system tools
         run: |
@@ -35,19 +28,15 @@ jobs:
           components: rustfmt, clippy
 
       - name: Shell/package syntax
-        working-directory: OCR_at_home
         run: |
           bash -n install.sh
           bash -n PKGBUILD
 
       - name: Format check
-        working-directory: OCR_at_home
         run: cargo fmt --check
 
       - name: Clippy
-        working-directory: OCR_at_home
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Tests
-        working-directory: OCR_at_home
         run: cargo test --workspace --locked

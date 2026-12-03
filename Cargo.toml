@@ -13,16 +13,16 @@ edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
-suite-platform = { path = "../rust-suite-common/crates/suite-platform" }
-suite-dbus = { path = "../rust-suite-common/crates/suite-dbus" }
-suite-process = { path = "../rust-suite-common/crates/suite-process" }
-suite-ui = { path = "../rust-suite-common/crates/suite-ui" }
+suite-platform = { git = "https://github.com/Cartaz/rust-suite-common.git", rev = "40c2b99e82d7b14c03589b6e269d81bbbd69bb83" }
+suite-dbus = { git = "https://github.com/Cartaz/rust-suite-common.git", rev = "40c2b99e82d7b14c03589b6e269d81bbbd69bb83" }
+suite-process = { git = "https://github.com/Cartaz/rust-suite-common.git", rev = "40c2b99e82d7b14c03589b6e269d81bbbd69bb83" }
+suite-ui = { git = "https://github.com/Cartaz/rust-suite-common.git", rev = "40c2b99e82d7b14c03589b6e269d81bbbd69bb83" }
 
 ocr-core = { path = "crates/ocr-core" }
 ocr-image = { path = "crates/ocr-image" }
 ocr-runtime = { path = "crates/ocr-runtime" }
 
-iced = { version = "0.13.1", default-features = false, features = ["tiny-skia", "tokio", "svg", "image", "advanced"] }
+iced = { version = "0.14.0", default-features = false, features = ["tiny-skia", "tokio", "svg", "image-without-codecs", "advanced", "wayland", "x11"] }
 tokio = { version = "1.43", default-features = false, features = ["rt", "rt-multi-thread", "time", "sync", "signal", "macros"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

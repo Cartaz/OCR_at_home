@@ -1,6 +1,6 @@
 # Changelog
 
-## [Non rilasciato]
+## [2.0.2] — 2026-12-05 — Riga di comando e finestra del tray
 
 ### Bug corretti
 

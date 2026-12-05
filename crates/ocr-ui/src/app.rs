@@ -252,6 +252,9 @@ pub struct App {
     controller: Arc<AppController>,
     input_staging: Arc<InputStaging>,
     tray_handle: Option<SimpleTrayHandle>,
+    /// Lets tests close to the tray, which cannot run there.
+    #[cfg(test)]
+    fake_tray: bool,
 
     // Channels moved into iced subscriptions once
     core_rx: Arc<Mutex<Option<mpsc::UnboundedReceiver<AppEvent>>>>,
@@ -435,6 +438,8 @@ impl App {
             controller,
             input_staging,
             tray_handle: None,
+            #[cfg(test)]
+            fake_tray: false,
             core_rx: Arc::new(Mutex::new(Some(core_rx))),
             tray_rx: Arc::new(Mutex::new(Some(tray_rx))),
             shutdown_flag: Arc::new(AtomicBool::new(false)),
@@ -575,7 +580,7 @@ impl App {
             Message::WindowCloseRequested(id) if self.main_window != Some(id) => window::close(id),
             Message::WindowCloseRequested(id) => {
                 self.persist_window_size();
-                if self.tray_handle.is_some() {
+                if self.has_tray() {
                     // Close-to-tray: destroy Wayland window surface so PSS drops to ~8-12 MiB!
                     self.close_main_window(id, false)
                 } else {
@@ -588,7 +593,9 @@ impl App {
                     "Chiusura della finestra non confermata entro {} s: si prosegue.",
                     WINDOW_CLOSE_TIMEOUT.as_secs()
                 );
-                self.update(Message::WindowClosed(id))
+                let reopen = self.update(Message::WindowClosed(id));
+                // Close again in case the window still exists (a no-op otherwise).
+                window::close::<Message>(id).chain(reopen)
             }
             Message::WindowCloseTimeout(_) => Task::none(),
             Message::WindowClosed(id) => {
@@ -1174,6 +1181,14 @@ impl App {
             }
             None => self.open_window(),
         }
+    }
+
+    fn has_tray(&self) -> bool {
+        #[cfg(test)]
+        if self.fake_tray {
+            return true;
+        }
+        self.tray_handle.is_some()
     }
 
     /// Closes the main window. With `reopen`, a new one opens only once the old one

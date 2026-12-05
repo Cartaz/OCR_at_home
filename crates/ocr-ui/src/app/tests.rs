@@ -270,12 +270,12 @@ fn the_window_reopens_even_if_the_close_is_never_confirmed() {
 fn a_click_right_after_closing_to_tray_waits_for_the_close() {
     let (_dir, mut app) = app();
     app.wayland = true;
+    app.fake_tray = true;
     let _ = app.open_window();
     let old = app.main_window.unwrap();
     let _ = app.update(Message::WindowOpened(old));
 
-    // What closing to the tray does (a real tray cannot run in tests).
-    let _ = app.close_main_window(old, false);
+    let _ = app.update(Message::WindowCloseRequested(old));
     assert_eq!(app.main_window, None);
     let _ = app.update(Message::TrayEvent(SimpleTrayEvent::ShowWindow));
     assert_eq!(app.main_window, None);
@@ -287,12 +287,12 @@ fn a_click_right_after_closing_to_tray_waits_for_the_close() {
 #[test]
 fn closing_to_tray_alone_opens_nothing() {
     let (_dir, mut app) = app();
+    app.fake_tray = true;
     let _ = app.open_window();
     let old = app.main_window.unwrap();
     let _ = app.update(Message::WindowOpened(old));
 
-    // What closing to the tray does (a real tray cannot run in tests).
-    let _ = app.close_main_window(old, false);
+    let _ = app.update(Message::WindowCloseRequested(old));
     let _ = app.update(Message::WindowClosed(old));
     assert_eq!(app.main_window, None);
 }

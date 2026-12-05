@@ -8,7 +8,7 @@ mod logging;
 mod views;
 mod widgets;
 
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::sync::Mutex;
 
 use iced::{Font, Pixels};
@@ -24,19 +24,16 @@ fn main() -> iced::Result {
     // Output goes through `writeln!`: `println!` panics when the pipe is closed.
     match cli::parse(std::env::args_os().skip(1)) {
         Ok(cli::Action::Run) => {}
-        Ok(cli::Action::Help) => {
-            let _ = writeln!(std::io::stdout(), "{}", cli::help());
-            return Ok(());
-        }
-        Ok(cli::Action::Version) => {
-            let _ = writeln!(std::io::stdout(), "{}", cli::version());
-            return Ok(());
-        }
+        Ok(cli::Action::Help) => return print(&cli::help()),
+        Ok(cli::Action::Version) => return print(&cli::version()),
         Err(err) => {
             let _ = writeln!(
                 std::io::stderr(),
                 "glm-ocr: {err}\nUsa «glm-ocr --help» per le opzioni disponibili."
             );
+            if !std::io::stderr().is_terminal() {
+                notify(&format!("Avvio annullato: {err}."));
+            }
             std::process::exit(2);
         }
     }
@@ -60,10 +57,7 @@ fn main() -> iced::Result {
             logging::init_logging(paths.log_path);
             let message = "Un'altra copia del programma non risponde: terminala e riprova.";
             tracing::error!("{message}");
-            // Best effort: the launcher shows neither the log nor the terminal.
-            let _ = std::process::Command::new("notify-send")
-                .args([APP_NAME, message])
-                .status();
+            notify(message);
             std::process::exit(1);
         }
         Err(err) => Err(err),
@@ -87,4 +81,19 @@ fn main() -> iced::Result {
             ..Default::default()
         })
         .run()
+}
+
+/// Prints to stdout; a reader that closed the pipe early is not an error.
+fn print(text: &str) -> iced::Result {
+    match writeln!(std::io::stdout(), "{text}") {
+        Err(err) if err.kind() != std::io::ErrorKind::BrokenPipe => std::process::exit(1),
+        _ => Ok(()),
+    }
+}
+
+/// Best effort: a launcher shows neither the log nor the terminal.
+fn notify(message: &str) {
+    let _ = std::process::Command::new("notify-send")
+        .args([APP_NAME, message])
+        .status();
 }

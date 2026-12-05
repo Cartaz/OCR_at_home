@@ -13,11 +13,13 @@ pub enum Action {
 
 /// Parses the arguments after the program name.
 pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Action, String> {
-    let mut action = Action::Run;
+    let (mut help, mut version) = (false, false);
     for arg in args {
         match arg.as_encoded_bytes() {
-            b"-h" | b"--help" => return Ok(Action::Help),
-            b"-V" | b"--version" => action = Action::Version,
+            b"-h" | b"--help" => help = true,
+            b"-V" | b"--version" => version = true,
+            // Everything after `--` is a plain argument.
+            b"--" => break,
             [b'-', _, ..] => {
                 return Err(format!(
                     "opzione non riconosciuta: {}",
@@ -28,7 +30,11 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Action, String>
             _ => {}
         }
     }
-    Ok(action)
+    Ok(match (help, version) {
+        (true, _) => Action::Help,
+        (false, true) => Action::Version,
+        (false, false) => Action::Run,
+    })
 }
 
 pub fn version() -> String {
@@ -66,7 +72,13 @@ mod tests {
 
     #[test]
     fn unknown_options_are_rejected() {
-        for args in [&["--verbose"][..], &["-x"], &["--version", "--debug"]] {
+        for args in [
+            &["--verbose"][..],
+            &["-x"],
+            &["--version", "--debug"],
+            &["--help", "--debug"],
+            &["--debug", "--help"],
+        ] {
             let err = parse_strs(args).unwrap_err();
             assert!(err.starts_with("opzione non riconosciuta"), "{err}");
         }
@@ -78,6 +90,8 @@ mod tests {
         assert_eq!(parse_strs(&["-", ""]), Ok(Action::Run));
         assert_eq!(parse_strs(&["file.pdf", "--version"]), Ok(Action::Version));
         assert_eq!(parse_strs(&["--version", "--help"]), Ok(Action::Help));
+        assert_eq!(parse_strs(&["--", "-scan.png", "--help"]), Ok(Action::Run));
+        assert_eq!(parse_strs(&["-V", "--", "--debug"]), Ok(Action::Version));
     }
 
     #[test]

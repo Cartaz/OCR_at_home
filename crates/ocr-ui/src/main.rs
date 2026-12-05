@@ -21,9 +21,9 @@ use crate::app::App;
 use crate::instance::Acquired;
 
 fn main() -> iced::Result {
+    // Output goes through `writeln!`: `println!` panics when the pipe is closed.
     match cli::parse(std::env::args_os().skip(1)) {
         Ok(cli::Action::Run) => {}
-        // Written without `println!`, which panics when the pipe is closed.
         Ok(cli::Action::Help) => {
             let _ = writeln!(std::io::stdout(), "{}", cli::help());
             return Ok(());
@@ -53,7 +53,7 @@ fn main() -> iced::Result {
     let instance = match instance::acquire(&instance::runtime_dir(&paths.config_dir)) {
         Ok(Acquired::Primary(guard)) => Ok(guard),
         Ok(Acquired::AlreadyRunning) => {
-            println!("{APP_NAME} è già in esecuzione.");
+            let _ = writeln!(std::io::stdout(), "{APP_NAME} è già in esecuzione.");
             return Ok(());
         }
         Ok(Acquired::Unresponsive) => {

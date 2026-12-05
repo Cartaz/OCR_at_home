@@ -62,7 +62,7 @@ const PROGRESS_HIDE_DELAY: Duration = Duration::from_millis(700);
 const DROP_SETTLE_DELAY: Duration = Duration::from_millis(150);
 const GEOMETRY_SETTLE_DELAY: Duration = Duration::from_millis(400);
 /// After this, a window close counts as done even if no `Closed` event came.
-const WINDOW_CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
+const WINDOW_CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
 
 const APP_ICON_SVG: &[u8] = include_bytes!("../../../assets/icons/glm-ocr.svg");
 
@@ -172,6 +172,7 @@ pub enum Message {
     WindowResized(Size),
     WindowCloseRequested(window::Id),
     WindowClosed(window::Id),
+    WindowCloseTimeout(window::Id),
     GeometrySettleTick(u64),
     CoreEvent(AppEvent),
     TrayEvent(SimpleTrayEvent),
@@ -582,6 +583,14 @@ impl App {
                     iced::exit()
                 }
             }
+            Message::WindowCloseTimeout(id) if self.closing_window == Some(id) => {
+                tracing::warn!(
+                    "Chiusura della finestra non confermata entro {} s: si prosegue.",
+                    WINDOW_CLOSE_TIMEOUT.as_secs()
+                );
+                self.update(Message::WindowClosed(id))
+            }
+            Message::WindowCloseTimeout(_) => Task::none(),
             Message::WindowClosed(id) => {
                 if self.main_window == Some(id) {
                     self.main_window = None;
@@ -1173,13 +1182,13 @@ impl App {
         self.main_window = None;
         self.closing_window = Some(id);
         self.reopen_after_close = reopen;
-        // Fallback in case the `Closed` event never comes; a late duplicate is ignored.
+        // iced reports every close; this only guards against a lost event.
         let fallback = Task::perform(
             async move {
                 tokio::time::sleep(WINDOW_CLOSE_TIMEOUT).await;
                 id
             },
-            Message::WindowClosed,
+            Message::WindowCloseTimeout,
         );
         Task::batch([window::close(id), fallback])
     }

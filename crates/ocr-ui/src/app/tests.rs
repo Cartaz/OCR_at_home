@@ -248,8 +248,22 @@ fn wayland_opens_the_new_window_only_after_the_old_one_closes() {
     assert!(!app.window_ready);
 
     // The fallback for the same close arrives later and changes nothing.
-    let _ = app.update(Message::WindowClosed(old));
+    let _ = app.update(Message::WindowCloseTimeout(old));
     assert_eq!(app.main_window, Some(new));
+}
+
+#[test]
+fn the_window_reopens_even_if_the_close_is_never_confirmed() {
+    let (_dir, mut app) = app();
+    app.wayland = true;
+    let _ = app.open_window();
+    let old = app.main_window.unwrap();
+    let _ = app.update(Message::WindowOpened(old));
+
+    let _ = app.update(Message::TrayEvent(SimpleTrayEvent::ShowWindow));
+    let _ = app.update(Message::WindowCloseTimeout(old));
+    assert!(app.main_window.is_some_and(|new| new != old));
+    assert_eq!(app.closing_window, None);
 }
 
 #[test]

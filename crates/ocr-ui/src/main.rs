@@ -1,6 +1,7 @@
 //! GLM OCR native Rust desktop binary (`iced::daemon` + `tiny-skia`).
 
 mod app;
+mod cli;
 mod icons;
 mod instance;
 mod logging;
@@ -19,6 +20,22 @@ use crate::app::App;
 use crate::instance::Acquired;
 
 fn main() -> iced::Result {
+    match cli::parse(std::env::args_os().skip(1)) {
+        Ok(cli::Action::Run) => {}
+        Ok(cli::Action::Help) => {
+            println!("{}", cli::help());
+            return Ok(());
+        }
+        Ok(cli::Action::Version) => {
+            println!("{}", cli::version());
+            return Ok(());
+        }
+        Err(err) => {
+            eprintln!("glm-ocr: {err}\nUsa «glm-ocr --help» per le opzioni disponibili.");
+            std::process::exit(2);
+        }
+    }
+
     // Two Tokio workers are enough here and keep the idle memory low.
     // SAFETY: invoked at the start of `main()` before spawning any threads.
     unsafe {

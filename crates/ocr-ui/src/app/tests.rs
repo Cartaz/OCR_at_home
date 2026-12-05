@@ -225,3 +225,25 @@ fn batch_end_notice_survives_the_save_summary() {
     assert!(app.notice.message.contains("1 risultato salvato"));
     assert!(app.notice.details.contains("testo troncato"));
 }
+
+#[test]
+fn wayland_opens_the_new_window_only_after_the_old_one_closes() {
+    let (_dir, mut app) = app();
+    app.wayland = true;
+    let _ = app.open_window();
+    let old = app.main_window.unwrap();
+    let _ = app.update(Message::WindowOpened(old));
+
+    let _ = app.update(Message::TrayEvent(SimpleTrayEvent::ShowWindow));
+    assert_eq!(app.main_window, None);
+    assert_eq!(app.replacing_window, Some(old));
+    // Clicking again while the old window closes opens nothing more.
+    let _ = app.update(Message::TrayEvent(SimpleTrayEvent::ShowWindow));
+    assert_eq!(app.main_window, None);
+
+    let _ = app.update(Message::WindowClosed(old));
+    let new = app.main_window.expect("the new window opens");
+    assert_ne!(new, old);
+    assert_eq!(app.replacing_window, None);
+    assert!(!app.window_ready);
+}

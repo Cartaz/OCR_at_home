@@ -260,6 +260,8 @@ pub struct App {
     main_window: Option<window::Id>,
     /// False while `main_window` is still being created.
     window_ready: bool,
+    /// Window being closed so that a new one can replace it.
+    replacing_window: Option<window::Id>,
     pub window_width: f32,
     pub window_height: f32,
     geometry_gen: u64,
@@ -434,6 +436,7 @@ impl App {
             instance: None,
             main_window: None,
             window_ready: false,
+            replacing_window: None,
             window_width: settings.window_width as f32,
             window_height: settings.window_height as f32,
             geometry_gen: 0,
@@ -578,6 +581,10 @@ impl App {
             Message::WindowClosed(id) => {
                 if self.main_window == Some(id) {
                     self.main_window = None;
+                }
+                if self.replacing_window == Some(id) {
+                    self.replacing_window = None;
+                    return self.open_window();
                 }
                 Task::none()
             }
@@ -1141,11 +1148,16 @@ impl App {
         match self.main_window {
             // Wayland lets no application raise or restore its own window.
             Some(_) if !self.window_ready => Task::none(),
+            // The new window opens only once the old one is gone (`WindowClosed`),
+            // so the two never show together.
             Some(id) if self.wayland => {
                 self.persist_window_size();
-                Task::batch([window::close(id), self.open_window()])
+                self.main_window = None;
+                self.replacing_window = Some(id);
+                window::close(id)
             }
             Some(id) => window::minimize(id, false).chain(window::gain_focus(id)),
+            None if self.replacing_window.is_some() => Task::none(),
             None => self.open_window(),
         }
     }

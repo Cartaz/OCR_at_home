@@ -61,6 +61,8 @@ const PROGRESS_HIDE_DELAY: Duration = Duration::from_millis(700);
 /// winit reports dropped files one by one.
 const DROP_SETTLE_DELAY: Duration = Duration::from_millis(150);
 const GEOMETRY_SETTLE_DELAY: Duration = Duration::from_millis(400);
+/// After this, a window close counts as done even if no `Closed` event came.
+const WINDOW_CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
 
 const APP_ICON_SVG: &[u8] = include_bytes!("../../../assets/icons/glm-ocr.svg");
 
@@ -170,6 +172,7 @@ pub enum Message {
     WindowResized(Size),
     WindowCloseRequested(window::Id),
     WindowClosed(window::Id),
+    WindowCloseTimeout(window::Id),
     GeometrySettleTick(u64),
     CoreEvent(AppEvent),
     TrayEvent(SimpleTrayEvent),
@@ -249,6 +252,9 @@ pub struct App {
     controller: Arc<AppController>,
     input_staging: Arc<InputStaging>,
     tray_handle: Option<SimpleTrayHandle>,
+    /// Lets tests close to the tray, which cannot run there.
+    #[cfg(test)]
+    fake_tray: bool,
 
     // Channels moved into iced subscriptions once
     core_rx: Arc<Mutex<Option<mpsc::UnboundedReceiver<AppEvent>>>>,
@@ -260,6 +266,10 @@ pub struct App {
     main_window: Option<window::Id>,
     /// False while `main_window` is still being created.
     window_ready: bool,
+    /// The main window while it is being closed: no new one opens before it is gone.
+    closing_window: Option<window::Id>,
+    /// Open a new window once `closing_window` is gone.
+    reopen_after_close: bool,
     pub window_width: f32,
     pub window_height: f32,
     geometry_gen: u64,
@@ -428,12 +438,16 @@ impl App {
             controller,
             input_staging,
             tray_handle: None,
+            #[cfg(test)]
+            fake_tray: false,
             core_rx: Arc::new(Mutex::new(Some(core_rx))),
             tray_rx: Arc::new(Mutex::new(Some(tray_rx))),
             shutdown_flag: Arc::new(AtomicBool::new(false)),
             instance: None,
             main_window: None,
             window_ready: false,
+            closing_window: None,
+            reopen_after_close: false,
             window_width: settings.window_width as f32,
             window_height: settings.window_height as f32,
             geometry_gen: 0,
@@ -566,18 +580,33 @@ impl App {
             Message::WindowCloseRequested(id) if self.main_window != Some(id) => window::close(id),
             Message::WindowCloseRequested(id) => {
                 self.persist_window_size();
-                if self.tray_handle.is_some() {
+                if self.has_tray() {
                     // Close-to-tray: destroy Wayland window surface so PSS drops to ~8-12 MiB!
-                    self.main_window = None;
-                    window::close(id)
+                    self.close_main_window(id, false)
                 } else {
                     self.perform_shutdown();
                     iced::exit()
                 }
             }
+            Message::WindowCloseTimeout(id) if self.closing_window == Some(id) => {
+                tracing::warn!(
+                    "Chiusura della finestra non confermata entro {} s: si prosegue.",
+                    WINDOW_CLOSE_TIMEOUT.as_secs()
+                );
+                let reopen = self.update(Message::WindowClosed(id));
+                // Close again in case the window still exists (a no-op otherwise).
+                window::close::<Message>(id).chain(reopen)
+            }
+            Message::WindowCloseTimeout(_) => Task::none(),
             Message::WindowClosed(id) => {
                 if self.main_window == Some(id) {
                     self.main_window = None;
+                }
+                if self.closing_window == Some(id) {
+                    self.closing_window = None;
+                    if std::mem::take(&mut self.reopen_after_close) {
+                        return self.open_window();
+                    }
                 }
                 Task::none()
             }
@@ -1143,11 +1172,40 @@ impl App {
             Some(_) if !self.window_ready => Task::none(),
             Some(id) if self.wayland => {
                 self.persist_window_size();
-                Task::batch([window::close(id), self.open_window()])
+                self.close_main_window(id, true)
             }
             Some(id) => window::minimize(id, false).chain(window::gain_focus(id)),
+            None if self.closing_window.is_some() => {
+                self.reopen_after_close = true;
+                Task::none()
+            }
             None => self.open_window(),
         }
+    }
+
+    fn has_tray(&self) -> bool {
+        #[cfg(test)]
+        if self.fake_tray {
+            return true;
+        }
+        self.tray_handle.is_some()
+    }
+
+    /// Closes the main window. With `reopen`, a new one opens only once the old one
+    /// is gone (`WindowClosed`), so the two never show together.
+    fn close_main_window(&mut self, id: window::Id, reopen: bool) -> Task<Message> {
+        self.main_window = None;
+        self.closing_window = Some(id);
+        self.reopen_after_close = reopen;
+        // iced reports every close; this only guards against a lost event.
+        let fallback = Task::perform(
+            async move {
+                tokio::time::sleep(WINDOW_CLOSE_TIMEOUT).await;
+                id
+            },
+            Message::WindowCloseTimeout,
+        );
+        Task::batch([window::close(id), fallback])
     }
 
     fn open_window(&mut self) -> Task<Message> {

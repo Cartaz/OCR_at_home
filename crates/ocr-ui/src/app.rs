@@ -61,6 +61,8 @@ const PROGRESS_HIDE_DELAY: Duration = Duration::from_millis(700);
 /// winit reports dropped files one by one.
 const DROP_SETTLE_DELAY: Duration = Duration::from_millis(150);
 const GEOMETRY_SETTLE_DELAY: Duration = Duration::from_millis(400);
+/// After this, a window close counts as done even if no `Closed` event came.
+const WINDOW_CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 
 const APP_ICON_SVG: &[u8] = include_bytes!("../../../assets/icons/glm-ocr.svg");
 
@@ -260,8 +262,10 @@ pub struct App {
     main_window: Option<window::Id>,
     /// False while `main_window` is still being created.
     window_ready: bool,
-    /// Window being closed so that a new one can replace it.
-    replacing_window: Option<window::Id>,
+    /// The main window while it is being closed: no new one opens before it is gone.
+    closing_window: Option<window::Id>,
+    /// Open a new window once `closing_window` is gone.
+    reopen_after_close: bool,
     pub window_width: f32,
     pub window_height: f32,
     geometry_gen: u64,
@@ -436,7 +440,8 @@ impl App {
             instance: None,
             main_window: None,
             window_ready: false,
-            replacing_window: None,
+            closing_window: None,
+            reopen_after_close: false,
             window_width: settings.window_width as f32,
             window_height: settings.window_height as f32,
             geometry_gen: 0,
@@ -571,8 +576,7 @@ impl App {
                 self.persist_window_size();
                 if self.tray_handle.is_some() {
                     // Close-to-tray: destroy Wayland window surface so PSS drops to ~8-12 MiB!
-                    self.main_window = None;
-                    window::close(id)
+                    self.close_main_window(id, false)
                 } else {
                     self.perform_shutdown();
                     iced::exit()
@@ -582,9 +586,11 @@ impl App {
                 if self.main_window == Some(id) {
                     self.main_window = None;
                 }
-                if self.replacing_window == Some(id) {
-                    self.replacing_window = None;
-                    return self.open_window();
+                if self.closing_window == Some(id) {
+                    self.closing_window = None;
+                    if std::mem::take(&mut self.reopen_after_close) {
+                        return self.open_window();
+                    }
                 }
                 Task::none()
             }
@@ -1148,18 +1154,34 @@ impl App {
         match self.main_window {
             // Wayland lets no application raise or restore its own window.
             Some(_) if !self.window_ready => Task::none(),
-            // The new window opens only once the old one is gone (`WindowClosed`),
-            // so the two never show together.
             Some(id) if self.wayland => {
                 self.persist_window_size();
-                self.main_window = None;
-                self.replacing_window = Some(id);
-                window::close(id)
+                self.close_main_window(id, true)
             }
             Some(id) => window::minimize(id, false).chain(window::gain_focus(id)),
-            None if self.replacing_window.is_some() => Task::none(),
+            None if self.closing_window.is_some() => {
+                self.reopen_after_close = true;
+                Task::none()
+            }
             None => self.open_window(),
         }
+    }
+
+    /// Closes the main window. With `reopen`, a new one opens only once the old one
+    /// is gone (`WindowClosed`), so the two never show together.
+    fn close_main_window(&mut self, id: window::Id, reopen: bool) -> Task<Message> {
+        self.main_window = None;
+        self.closing_window = Some(id);
+        self.reopen_after_close = reopen;
+        // Fallback in case the `Closed` event never comes; a late duplicate is ignored.
+        let fallback = Task::perform(
+            async move {
+                tokio::time::sleep(WINDOW_CLOSE_TIMEOUT).await;
+                id
+            },
+            Message::WindowClosed,
+        );
+        Task::batch([window::close(id), fallback])
     }
 
     fn open_window(&mut self) -> Task<Message> {

@@ -13,27 +13,22 @@ pub enum Action {
 
 /// Parses the arguments after the program name.
 pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Action, String> {
-    let mut args = args.into_iter();
-    let Some(arg) = args.next() else {
-        return Ok(Action::Run);
-    };
-    let action = match arg.to_str() {
-        Some("-h" | "--help") => Action::Help,
-        Some("-V" | "--version") => Action::Version,
-        _ => {
-            return Err(format!(
-                "argomento non riconosciuto: {}",
-                arg.to_string_lossy()
-            ));
+    let mut action = Action::Run;
+    for arg in args {
+        match arg.as_encoded_bytes() {
+            b"-h" | b"--help" => return Ok(Action::Help),
+            b"-V" | b"--version" => action = Action::Version,
+            [b'-', _, ..] => {
+                return Err(format!(
+                    "opzione non riconosciuta: {}",
+                    arg.to_string_lossy()
+                ));
+            }
+            // Anything else, such as a file from "Apri con…", is ignored as before.
+            _ => {}
         }
-    };
-    match args.next() {
-        None => Ok(action),
-        Some(extra) => Err(format!(
-            "argomento non riconosciuto: {}",
-            extra.to_string_lossy()
-        )),
     }
+    Ok(action)
 }
 
 pub fn version() -> String {
@@ -70,16 +65,19 @@ mod tests {
     }
 
     #[test]
-    fn anything_else_is_rejected() {
-        for args in [
-            &["file.pdf"][..],
-            &["--verbose"],
-            &["--version", "x"],
-            &[""],
-        ] {
+    fn unknown_options_are_rejected() {
+        for args in [&["--verbose"][..], &["-x"], &["--version", "--debug"]] {
             let err = parse_strs(args).unwrap_err();
-            assert!(err.starts_with("argomento non riconosciuto"), "{err}");
+            assert!(err.starts_with("opzione non riconosciuta"), "{err}");
         }
+    }
+
+    #[test]
+    fn other_arguments_are_ignored() {
+        assert_eq!(parse_strs(&["file.pdf"]), Ok(Action::Run));
+        assert_eq!(parse_strs(&["-", ""]), Ok(Action::Run));
+        assert_eq!(parse_strs(&["file.pdf", "--version"]), Ok(Action::Version));
+        assert_eq!(parse_strs(&["--version", "--help"]), Ok(Action::Help));
     }
 
     #[test]

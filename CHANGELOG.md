@@ -4,8 +4,8 @@
 
 ### Bug corretti
 
-- `glm-ocr --version` e `glm-ocr --help` stampano la versione e l'aiuto invece di aprire l'interfaccia; un argomento non riconosciuto viene segnalato.
-- Su Wayland, cliccando l'icona nel tray la nuova finestra compare solo dopo che la vecchia si è chiusa: non si vedono più per un istante due finestre.
+- `glm-ocr --version` e `glm-ocr --help` stampano la versione e l'aiuto invece di aprire l'interfaccia; un'opzione sconosciuta viene segnalata. I file passati come argomento restano ignorati.
+- Su Wayland, cliccando l'icona nel tray (anche subito dopo aver chiuso la finestra) la nuova finestra compare solo dopo che la vecchia si è chiusa: non si vedono più per un istante due finestre.
 
 ## [2.0.1] — 2026-12-03 — Correzioni dell'audit
 

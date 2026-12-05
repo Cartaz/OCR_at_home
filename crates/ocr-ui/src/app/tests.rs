@@ -236,7 +236,7 @@ fn wayland_opens_the_new_window_only_after_the_old_one_closes() {
 
     let _ = app.update(Message::TrayEvent(SimpleTrayEvent::ShowWindow));
     assert_eq!(app.main_window, None);
-    assert_eq!(app.replacing_window, Some(old));
+    assert_eq!(app.closing_window, Some(old));
     // Clicking again while the old window closes opens nothing more.
     let _ = app.update(Message::TrayEvent(SimpleTrayEvent::ShowWindow));
     assert_eq!(app.main_window, None);
@@ -244,6 +244,41 @@ fn wayland_opens_the_new_window_only_after_the_old_one_closes() {
     let _ = app.update(Message::WindowClosed(old));
     let new = app.main_window.expect("the new window opens");
     assert_ne!(new, old);
-    assert_eq!(app.replacing_window, None);
+    assert_eq!(app.closing_window, None);
     assert!(!app.window_ready);
+
+    // The fallback for the same close arrives later and changes nothing.
+    let _ = app.update(Message::WindowClosed(old));
+    assert_eq!(app.main_window, Some(new));
+}
+
+#[test]
+fn a_click_right_after_closing_to_tray_waits_for_the_close() {
+    let (_dir, mut app) = app();
+    app.wayland = true;
+    let _ = app.open_window();
+    let old = app.main_window.unwrap();
+    let _ = app.update(Message::WindowOpened(old));
+
+    // What closing to the tray does (a real tray cannot run in tests).
+    let _ = app.close_main_window(old, false);
+    assert_eq!(app.main_window, None);
+    let _ = app.update(Message::TrayEvent(SimpleTrayEvent::ShowWindow));
+    assert_eq!(app.main_window, None);
+
+    let _ = app.update(Message::WindowClosed(old));
+    assert!(app.main_window.is_some_and(|new| new != old));
+}
+
+#[test]
+fn closing_to_tray_alone_opens_nothing() {
+    let (_dir, mut app) = app();
+    let _ = app.open_window();
+    let old = app.main_window.unwrap();
+    let _ = app.update(Message::WindowOpened(old));
+
+    // What closing to the tray does (a real tray cannot run in tests).
+    let _ = app.close_main_window(old, false);
+    let _ = app.update(Message::WindowClosed(old));
+    assert_eq!(app.main_window, None);
 }

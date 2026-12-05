@@ -8,6 +8,7 @@ mod logging;
 mod views;
 mod widgets;
 
+use std::io::Write;
 use std::sync::Mutex;
 
 use iced::{Font, Pixels};
@@ -22,16 +23,20 @@ use crate::instance::Acquired;
 fn main() -> iced::Result {
     match cli::parse(std::env::args_os().skip(1)) {
         Ok(cli::Action::Run) => {}
+        // Written without `println!`, which panics when the pipe is closed.
         Ok(cli::Action::Help) => {
-            println!("{}", cli::help());
+            let _ = writeln!(std::io::stdout(), "{}", cli::help());
             return Ok(());
         }
         Ok(cli::Action::Version) => {
-            println!("{}", cli::version());
+            let _ = writeln!(std::io::stdout(), "{}", cli::version());
             return Ok(());
         }
         Err(err) => {
-            eprintln!("glm-ocr: {err}\nUsa «glm-ocr --help» per le opzioni disponibili.");
+            let _ = writeln!(
+                std::io::stderr(),
+                "glm-ocr: {err}\nUsa «glm-ocr --help» per le opzioni disponibili."
+            );
             std::process::exit(2);
         }
     }

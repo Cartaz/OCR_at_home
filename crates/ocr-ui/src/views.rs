@@ -3,7 +3,9 @@
 use iced::widget::{Space, button, column, container, row, scrollable, text};
 use iced::{Alignment, Element, Length, Padding};
 use ocr_core::models::OperationKind;
-use suite_ui::{CssNeuPreset, css_neu_surface, window_root};
+use suite_ui::{CssNeuPreset, window_root};
+
+use crate::neu_surface::css_neu_surface;
 
 use crate::app::{ActiveView, App, BatchFileRow, BatchResultRow, Message};
 use crate::icons::{IconName, IconTone};

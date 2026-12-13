@@ -17,9 +17,10 @@ use iced::{
     Alignment, Background, Border, Color, Element, Event, Font, Length, Padding, Pixels, Point,
     Rectangle, Shadow, Size, mouse,
 };
-use suite_ui::{CssNeuPreset, ThemeTokens, css_neu_surface};
+use suite_ui::{CssNeuPreset, ThemeTokens};
 
 use crate::icons::{IconCache, IconName, IconTone};
+use crate::neu_surface::css_neu_surface;
 
 pub const COLOR_SURFACE: Color = ThemeTokens::SURFACE;
 pub const COLOR_ACCENT: Color = ThemeTokens::ACCENT;

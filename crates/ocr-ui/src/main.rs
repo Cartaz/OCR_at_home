@@ -5,6 +5,7 @@ mod cli;
 mod icons;
 mod instance;
 mod logging;
+mod neu_surface;
 mod views;
 mod widgets;
 

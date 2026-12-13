@@ -49,3 +49,33 @@ strip = "symbols"
 
 [profile.release.package.ocr-image]
 opt-level = 3
+
+[profile.release.package.ocr-ui]
+opt-level = 3
+
+[profile.release.package.tiny-skia]
+opt-level = 3
+
+[profile.release.package.tiny-skia-path]
+opt-level = 3
+
+[profile.release.package.iced_tiny_skia]
+opt-level = 3
+
+[profile.release.package.iced_graphics]
+opt-level = 3
+
+[profile.release.package.cosmic-text]
+opt-level = 3
+
+[profile.release.package.swash]
+opt-level = 3
+
+[profile.release.package.harfrust]
+opt-level = 3
+
+[profile.release.package.rustybuzz]
+opt-level = 3
+
+[profile.release.package.suite-ui]
+opt-level = 3

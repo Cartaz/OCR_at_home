@@ -227,6 +227,7 @@ pub enum Message {
     FormSelectBatchFormat(String),
     FormToggleBatchSavePdfPages,
     SaveSettings,
+    SettingsPersisted(Result<(), String>),
 
     // Notice
     DismissNotice,
@@ -1048,7 +1049,7 @@ impl App {
                     llama_context_size: Some(i64::from(self.form.llama_context_size)),
                     ..Default::default()
                 };
-                match self.controller.update_settings(patch) {
+                match self.controller.apply_settings_in_memory(patch) {
                     Ok(updated) => {
                         self.sync_form_from_settings(&updated);
                         let mut msg = "Le preferenze sono state aggiornate.".to_string();
@@ -1058,11 +1059,33 @@ impl App {
                             );
                         }
                         self.show_notice("Impostazioni salvate", msg, "", false);
+                        let controller = Arc::clone(&self.controller);
+                        Task::perform(
+                            async move {
+                                match tokio::task::spawn_blocking(move || {
+                                    controller.persist_current_settings()
+                                })
+                                .await
+                                {
+                                    Ok(Ok(())) => Ok(()),
+                                    Ok(Err(err)) => Err(err.to_string()),
+                                    Err(err) => Err(err.to_string()),
+                                }
+                            },
+                            Message::SettingsPersisted,
+                        )
                     }
                     Err(err) => {
                         tracing::warn!("Salvataggio impostazioni fallito: {err}");
                         self.show_notice("Impostazioni non salvate", err.to_string(), "", true);
+                        Task::none()
                     }
+                }
+            }
+            Message::SettingsPersisted(res) => {
+                if let Err(err) = res {
+                    tracing::warn!("Salvataggio impostazioni fallito: {err}");
+                    self.show_notice("Impostazioni non salvate", err, "", true);
                 }
                 Task::none()
             }

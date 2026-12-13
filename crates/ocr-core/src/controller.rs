@@ -59,6 +59,7 @@ pub struct AppController {
     output_workflow: Arc<OutputWorkflow>,
     process_manager: Arc<ProcessManager>,
     settings_saver: SettingsSaver,
+    settings_save_lock: Mutex<()>,
     state: Arc<Mutex<ControllerState>>,
 }
 
@@ -127,6 +128,7 @@ impl AppController {
             output_workflow,
             process_manager,
             settings_saver,
+            settings_save_lock: Mutex::new(()),
             state,
         })
     }
@@ -691,6 +693,10 @@ impl AppController {
     // --- Settings & Output -------------------------------------------------
 
     pub fn update_settings(&self, patch: SettingsPatch) -> Result<Settings, OcrError> {
+        let _save_guard = self
+            .settings_save_lock
+            .lock()
+            .map_err(|_| OcrError::Runtime("Settings save lock poisoned".to_string()))?;
         let current = self.settings();
         let updated = current.apply_patch(&patch)?;
         (self.settings_saver)(&updated)?;
@@ -708,6 +714,37 @@ impl AppController {
             non_geometry: patch.has_non_geometry_changes(),
         });
         Ok(updated)
+    }
+
+    /// Validates and applies `patch` in memory without blocking on disk I/O.
+    /// Pair with [`Self::persist_current_settings`] on a background worker thread.
+    pub fn apply_settings_in_memory(&self, patch: SettingsPatch) -> Result<Settings, OcrError> {
+        let updated = {
+            let mut guard = self
+                .state
+                .lock()
+                .map_err(|_| OcrError::Runtime("Controller lock poisoned".to_string()))?;
+            let updated = guard.settings.apply_patch(&patch)?;
+            guard.settings = updated.clone();
+            if patch.model_auto_unload_minutes.is_some() {
+                guard.idle_since = Instant::now();
+            }
+            updated
+        };
+        self.bus.emit(AppEvent::ConfigChanged {
+            non_geometry: patch.has_non_geometry_changes(),
+        });
+        Ok(updated)
+    }
+
+    /// Serializes and persists the latest in-memory settings snapshot to disk.
+    pub fn persist_current_settings(&self) -> Result<(), OcrError> {
+        let _save_guard = self
+            .settings_save_lock
+            .lock()
+            .map_err(|_| OcrError::Runtime("Settings save lock poisoned".to_string()))?;
+        let latest = self.settings();
+        (self.settings_saver)(&latest)
     }
 
     pub fn request_save_single_result(
@@ -768,6 +805,8 @@ impl AppController {
 
         self.output_workflow.shutdown();
         self.engine.shutdown();
+        // Wait for any in-flight asynchronous settings persistence to finish before exit.
+        drop(self.settings_save_lock.lock());
         if let Ok(mut guard) = self.state.lock() {
             guard.initialized = false;
         }
@@ -794,5 +833,69 @@ fn finish_operation_static(
         bus.emit(AppEvent::OperationChanged {
             operation: OperationKind::Idle,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+    use crate::engine::OcrBackend;
+    use crate::models::BackendStatus;
+
+    struct NoopProbe;
+    impl HardwareProbe for NoopProbe {
+        fn probe(&self) -> BackendStatus {
+            BackendStatus::new(true, "test")
+        }
+    }
+
+    #[test]
+    fn apply_in_memory_and_persist_serializes_latest_settings() {
+        let saves = Arc::new(AtomicUsize::new(0));
+        let last_saved = Arc::new(Mutex::new(None::<Settings>));
+        let saves_cb = Arc::clone(&saves);
+        let last_cb = Arc::clone(&last_saved);
+        let saver: SettingsSaver = Arc::new(move |s: &Settings| {
+            saves_cb.fetch_add(1, Ordering::SeqCst);
+            *last_cb.lock().unwrap() = Some(s.clone());
+            Ok(())
+        });
+
+        let bus = EventBus::new();
+        let engine = Arc::new(OcrEngine::new(Arc::new(|| -> Box<dyn OcrBackend> {
+            unreachable!("no backend needed")
+        })));
+        let ctrl = AppController::with_saver(
+            Settings::default(),
+            saver,
+            bus,
+            engine,
+            Arc::new(NoopProbe),
+        );
+
+        let updated = ctrl
+            .apply_settings_in_memory(SettingsPatch {
+                preprocessing_enabled: Some(false),
+                ..Default::default()
+            })
+            .expect("valid patch");
+        assert!(!updated.preprocessing_enabled);
+        assert_eq!(saves.load(Ordering::SeqCst), 0);
+
+        // Invalid patch must fail without mutating state or touching disk.
+        assert!(
+            ctrl.apply_settings_in_memory(SettingsPatch {
+                llama_context_size: Some(99),
+                ..Default::default()
+            })
+            .is_err()
+        );
+        assert_eq!(saves.load(Ordering::SeqCst), 0);
+
+        ctrl.persist_current_settings().expect("persist succeeds");
+        assert_eq!(saves.load(Ordering::SeqCst), 1);
+        assert!(!last_saved.lock().unwrap().as_ref().unwrap().preprocessing_enabled);
     }
 }

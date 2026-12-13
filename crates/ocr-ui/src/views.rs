@@ -15,6 +15,7 @@ use crate::widgets::{
     inset_text_view, meta_text, nav_button, neu_button, neu_checkbox, neu_compact_text_button,
     neu_icon_button, neu_select, neu_text_input, panel, progress_block, scrollbar_style,
     section_heading, setting_row, status_dot, status_pill, transparent_button_style,
+    virtualized_mono_text,
 };
 
 pub fn render_root(app: &App) -> Element<'_, Message> {
@@ -883,12 +884,12 @@ fn render_batch_result_row<'a>(item: BatchResultRow<'a>, app: &App) -> Element<'
     let mut col = column![header_btn].width(Length::Fill);
     if open {
         col = col.push(
-            container(
-                text(item.text)
-                    .font(font_mono())
-                    .size(12)
-                    .color(COLOR_TEXT_PRIMARY),
-            )
+            container(virtualized_mono_text(
+                item.text,
+                12,
+                COLOR_TEXT_PRIMARY,
+                1.35,
+            ))
             .padding(Padding {
                 top: 12.0,
                 right: 16.0,

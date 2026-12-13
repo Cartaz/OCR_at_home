@@ -947,8 +947,23 @@ impl VirtualTextInner {
 #[derive(Default)]
 struct VirtualTextState(RefCell<VirtualTextInner>);
 
+#[inline]
+fn choose_shaping(content: &str) -> adv_text::Shaping {
+    if content.is_ascii()
+        || content.chars().all(|c| {
+            c.is_ascii()
+                || ('\u{00A0}'..='\u{00FF}').contains(&c)
+                || matches!(c, '–' | '—' | '‘' | '’' | '“' | '”' | '•' | '…' | '€')
+        })
+    {
+        adv_text::Shaping::Basic
+    } else {
+        adv_text::Shaping::Advanced
+    }
+}
+
 /// Windowed monospace text widget: shapes and rasterizes only the lines intersecting `viewport`
-/// as a single visible-window `Paragraph` (1 damage rect, bounded 4-window cache).
+/// as a single visible-window `Paragraph` (1 damage rect, single active window slot).
 struct VirtualizedText<'a> {
     content: &'a str,
     pixel_size: u32,
@@ -1064,7 +1079,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for VirtualizedText<'
                     font: font_mono(),
                     align_x: adv_text::Alignment::Left,
                     align_y: iced::alignment::Vertical::Top,
-                    shaping: adv_text::Shaping::Auto,
+                    shaping: choose_shaping(scratch.as_str()),
                     wrapping: adv_text::Wrapping::None,
                 });
             // Keep scratch capacity bounded if an unusually tall window occurred.
@@ -1106,6 +1121,21 @@ impl<'a, Message: 'a> From<VirtualizedText<'a>> for Element<'a, Message> {
     }
 }
 
+pub fn virtualized_mono_text<'a, Message: 'a>(
+    content_text: &'a str,
+    pixel_size: u32,
+    text_color: Color,
+    line_height_factor: f32,
+) -> Element<'a, Message> {
+    VirtualizedText {
+        content: content_text,
+        pixel_size,
+        text_color,
+        line_height_factor,
+    }
+    .into()
+}
+
 pub fn inset_text_view<'a, Message: 'a>(
     content_text: &'a str,
     pixel_size: u32,
@@ -1114,12 +1144,12 @@ pub fn inset_text_view<'a, Message: 'a>(
     height: f32,
     scroll_id: Option<iced::widget::Id>,
 ) -> Element<'a, Message> {
-    let body = container(VirtualizedText {
-        content: content_text,
+    let body = container(virtualized_mono_text(
+        content_text,
         pixel_size,
         text_color,
         line_height_factor,
-    })
+    ))
     .padding(18.0)
     .width(Length::Fill);
 
@@ -1140,7 +1170,20 @@ pub fn inset_text_view<'a, Message: 'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::wrap_visual_lines;
+    use super::{choose_shaping, wrap_visual_lines};
+    use iced::advanced::text::Shaping;
+
+    #[test]
+    fn choose_shaping_uses_basic_for_latin_and_advanced_for_complex_scripts() {
+        assert_eq!(choose_shaping("Hello world 123"), Shaping::Basic);
+        assert_eq!(
+            choose_shaping("Città — totale €120,50 «ok» è più facile…"),
+            Shaping::Basic
+        );
+        assert_eq!(choose_shaping("日本語 OCR"), Shaping::Advanced);
+        assert_eq!(choose_shaping("مرحبا"), Shaping::Advanced);
+        assert_eq!(choose_shaping("ok ✅"), Shaping::Advanced);
+    }
 
     #[test]
     fn wrap_visual_lines_handles_empty_unicode_and_long_tokens() {

@@ -1385,8 +1385,10 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for CssNeuSurface
                 radius_tenths,
                 color_key,
             };
-            let assets = SLICE9_CACHE
-                .with(|c| c.borrow_mut().get_or_build(key, || Slice9Assets::build(key)));
+            let assets = SLICE9_CACHE.with(|c| {
+                c.borrow_mut()
+                    .get_or_build(key, || Slice9Assets::build(key))
+            });
             self.draw_slice9_body(renderer, &assets, bounds, (w_px, h_px), color_key, target);
         } else if split_x {
             let key = Slice3HKey {
@@ -1395,8 +1397,10 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for CssNeuSurface
                 color_key,
                 h_px,
             };
-            let assets = SLICE3_H_CACHE
-                .with(|c| c.borrow_mut().get_or_build(key, || Slice3HAssets::build(key)));
+            let assets = SLICE3_H_CACHE.with(|c| {
+                c.borrow_mut()
+                    .get_or_build(key, || Slice3HAssets::build(key))
+            });
             let x0 = outer_rect.x;
             let y0 = outer_rect.y;
             let h_span = full_w - assets.c_l - assets.c_r;
@@ -1472,8 +1476,10 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for CssNeuSurface
                 color_key,
                 w_px,
             };
-            let assets = SLICE3_V_CACHE
-                .with(|c| c.borrow_mut().get_or_build(key, || Slice3VAssets::build(key)));
+            let assets = SLICE3_V_CACHE.with(|c| {
+                c.borrow_mut()
+                    .get_or_build(key, || Slice3VAssets::build(key))
+            });
             let x0 = outer_rect.x;
             let y0 = outer_rect.y;
             let v_span = full_h - assets.c_t - assets.c_b;
@@ -1512,8 +1518,8 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for CssNeuSurface
                 w_px,
                 h_px,
             };
-            let asset = SMALL_CACHE
-                .with(|c| c.borrow_mut().get_or_build(key, || SmallAsset::build(key)));
+            let asset =
+                SMALL_CACHE.with(|c| c.borrow_mut().get_or_build(key, || SmallAsset::build(key)));
             draw_piece(
                 renderer,
                 &asset.handle,
@@ -1657,7 +1663,10 @@ mod tests {
                 (full_w - c_r, c_t, c_r - e_r, full_h - c_t - c_b),
             ];
             // Check exact total area equals full_w * full_h and no pair overlaps.
-            let total_area: u64 = rects.iter().map(|&(_, _, rw, rh)| rw as u64 * rh as u64).sum();
+            let total_area: u64 = rects
+                .iter()
+                .map(|&(_, _, rw, rh)| rw as u64 * rh as u64)
+                .sum();
             assert_eq!(total_area, full_w as u64 * full_h as u64);
             for i in 0..rects.len() {
                 let (ax, ay, aw, ah) = rects[i];

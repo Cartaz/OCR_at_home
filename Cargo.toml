@@ -79,3 +79,27 @@ opt-level = 3
 
 [profile.release.package.suite-ui]
 opt-level = 3
+
+[profile.release.package.image]
+opt-level = 3
+
+[profile.release.package.png]
+opt-level = 3
+
+[profile.release.package.fdeflate]
+opt-level = 3
+
+[profile.release.package.flate2]
+opt-level = 3
+
+[profile.release.package.simd-adler32]
+opt-level = 3
+
+[profile.release.package.zune-jpeg]
+opt-level = 3
+
+[profile.release.package.jpeg-decoder]
+opt-level = 3
+
+[profile.release.package.base64]
+opt-level = 3

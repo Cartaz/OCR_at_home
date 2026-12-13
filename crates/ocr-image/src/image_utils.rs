@@ -8,9 +8,7 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::metadata::Orientation;
-use image::{
-    ColorType, DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, Rgb, RgbImage,
-};
+use image::{ColorType, DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, RgbImage};
 use ocr_core::errors::OcrError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,20 +86,35 @@ fn flatten(image: DynamicImage) -> DynamicImage {
     match image {
         DynamicImage::ImageRgb8(_) | DynamicImage::ImageLuma8(_) => image,
         other if other.color().has_alpha() => {
-            let rgba = other.to_rgba8();
+            let rgba = other.into_rgba8();
+            let (w, h) = rgba.dimensions();
+            let raw = rgba.as_raw();
+            let (pixels, _) = raw.as_chunks::<4>();
+            let mut rgb = Vec::with_capacity(pixels.len() * 3);
             // Some writers (32-bit BMP, RGBX TIFF) leave an unused alpha channel at zero.
-            if rgba.pixels().all(|p| p[3] == 0) {
-                return DynamicImage::ImageRgb8(other.into_rgb8());
+            if pixels.iter().all(|p| p[3] == 0) {
+                for &[r, g, b, _] in pixels {
+                    rgb.extend_from_slice(&[r, g, b]);
+                }
+            } else {
+                #[inline]
+                fn on_white(value: u8, alpha: u8) -> u8 {
+                    let (v, a) = (u32::from(value), u32::from(alpha));
+                    ((v * a + 255 * (255 - a) + 127) / 255) as u8
+                }
+                for &[r, g, b, a] in pixels {
+                    match a {
+                        255 => rgb.extend_from_slice(&[r, g, b]),
+                        0 => rgb.extend_from_slice(&[255, 255, 255]),
+                        _ => {
+                            rgb.extend_from_slice(&[on_white(r, a), on_white(g, a), on_white(b, a)])
+                        }
+                    }
+                }
             }
-            drop(other);
-            let on_white = |value: u8, alpha: u8| {
-                let (value, alpha) = (u32::from(value), u32::from(alpha));
-                ((value * alpha + 255 * (255 - alpha) + 127) / 255) as u8
-            };
-            DynamicImage::ImageRgb8(RgbImage::from_fn(rgba.width(), rgba.height(), |x, y| {
-                let [r, g, b, a] = rgba.get_pixel(x, y).0;
-                Rgb([on_white(r, a), on_white(g, a), on_white(b, a)])
-            }))
+            DynamicImage::ImageRgb8(
+                RgbImage::from_raw(w, h, rgb).expect("flattened RGB8 buffer matches dimensions"),
+            )
         }
         other => DynamicImage::ImageRgb8(other.into_rgb8()),
     }

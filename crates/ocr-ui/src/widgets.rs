@@ -863,7 +863,11 @@ fn wrap_visual_lines(content: &str, max_cols: usize, out: &mut Vec<(usize, usize
                 _ => hard_split,
             };
             let trimmed_end = rem[..advance].trim_end_matches([' ', '\t']).len();
-            let line_end = if trimmed_end > 0 { trimmed_end } else { advance };
+            let line_end = if trimmed_end > 0 {
+                trimmed_end
+            } else {
+                advance
+            };
             out.push((
                 logical_start + seg_start,
                 logical_start + seg_start + line_end,
@@ -994,7 +998,12 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for VirtualizedText<'
         let avail_w = limits.max().width.max(1.0);
         let line_h = (self.pixel_size as f32 * self.line_height_factor).max(1.0);
         let mut inner = tree.state.downcast_ref::<VirtualTextState>().0.borrow_mut();
-        inner.ensure_lines(self.content, avail_w, self.pixel_size, self.line_height_factor);
+        inner.ensure_lines(
+            self.content,
+            avail_w,
+            self.pixel_size,
+            self.line_height_factor,
+        );
         let total_h = (inner.visual_lines.len().max(1) as f32) * line_h;
         layout::Node::new(limits.resolve(
             Length::Fill,
@@ -1059,9 +1068,8 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for VirtualizedText<'
             // Re-use scratch buffer to join ONLY the ~25 visible visual lines.
             let mut scratch = std::mem::take(&mut inner.scratch);
             scratch.clear();
-            for (offset, &(start, end)) in inner.visual_lines[first_line..last_line]
-                .iter()
-                .enumerate()
+            for (offset, &(start, end)) in
+                inner.visual_lines[first_line..last_line].iter().enumerate()
             {
                 if offset > 0 {
                     scratch.push('\n');
@@ -1281,11 +1289,14 @@ impl<Message> overlay::Overlay<Message, iced::Theme, iced::Renderer> for TightOv
         cursor: mouse::Cursor,
         renderer: &iced::Renderer,
     ) -> mouse::Interaction {
-        layout.children().next().map_or(mouse::Interaction::None, |inner_layout| {
-            self.inner
-                .as_overlay()
-                .mouse_interaction(inner_layout, cursor, renderer)
-        })
+        layout
+            .children()
+            .next()
+            .map_or(mouse::Interaction::None, |inner_layout| {
+                self.inner
+                    .as_overlay()
+                    .mouse_interaction(inner_layout, cursor, renderer)
+            })
     }
 
     fn overlay<'a>(
@@ -1294,8 +1305,13 @@ impl<Message> overlay::Overlay<Message, iced::Theme, iced::Renderer> for TightOv
         renderer: &iced::Renderer,
     ) -> Option<overlay::Element<'a, Message, iced::Theme, iced::Renderer>> {
         let inner_layout = layout.children().next()?;
-        let nested = self.inner.as_overlay_mut().overlay(inner_layout, renderer)?;
-        Some(overlay::Element::new(Box::new(TightOverlay { inner: nested })))
+        let nested = self
+            .inner
+            .as_overlay_mut()
+            .overlay(inner_layout, renderer)?;
+        Some(overlay::Element::new(Box::new(TightOverlay {
+            inner: nested,
+        })))
     }
 
     fn index(&self) -> f32 {

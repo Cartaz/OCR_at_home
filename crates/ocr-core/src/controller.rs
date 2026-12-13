@@ -867,13 +867,8 @@ mod tests {
         let engine = Arc::new(OcrEngine::new(Arc::new(|| -> Box<dyn OcrBackend> {
             unreachable!("no backend needed")
         })));
-        let ctrl = AppController::with_saver(
-            Settings::default(),
-            saver,
-            bus,
-            engine,
-            Arc::new(NoopProbe),
-        );
+        let ctrl =
+            AppController::with_saver(Settings::default(), saver, bus, engine, Arc::new(NoopProbe));
 
         let updated = ctrl
             .apply_settings_in_memory(SettingsPatch {
@@ -896,6 +891,13 @@ mod tests {
 
         ctrl.persist_current_settings().expect("persist succeeds");
         assert_eq!(saves.load(Ordering::SeqCst), 1);
-        assert!(!last_saved.lock().unwrap().as_ref().unwrap().preprocessing_enabled);
+        assert!(
+            !last_saved
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .preprocessing_enabled
+        );
     }
 }

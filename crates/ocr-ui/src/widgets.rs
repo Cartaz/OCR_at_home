@@ -1,10 +1,22 @@
 //! Dark Neumorphism widgets.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+
+use iced::advanced::layout::{self, Layout};
+use iced::advanced::renderer;
+use iced::advanced::text::{self as adv_text, Paragraph as _};
+use iced::advanced::widget::{Tree, tree};
+use iced::advanced::{Clipboard, Shell, Widget};
 use iced::widget::{
     Space, button, checkbox, column, container, pick_list, row, scrollable, text, text_input,
     tooltip,
 };
-use iced::{Alignment, Background, Border, Color, Element, Font, Length, Padding, Shadow};
+use iced::{
+    Alignment, Background, Border, Color, Element, Event, Font, Length, Padding, Pixels, Point,
+    Rectangle, Shadow, Size, mouse,
+};
 use suite_ui::{CssNeuPreset, ThemeTokens, css_neu_surface};
 
 use crate::icons::{IconCache, IconName, IconTone};
@@ -774,6 +786,325 @@ pub fn scrollbar_style(theme: &iced::Theme, status: scrollable::Status) -> scrol
     }
 }
 
+thread_local! {
+    /// Cached monospace glyph cell width per font size (at most a handful of sizes).
+    static MONO_CHAR_WIDTHS: RefCell<HashMap<u32, f32>> = RefCell::new(HashMap::with_capacity(4));
+}
+
+fn measure_mono_char_width(pixel_size: u32) -> f32 {
+    MONO_CHAR_WIDTHS.with(|cache| {
+        if let Some(&w) = cache.borrow().get(&pixel_size) {
+            return w;
+        }
+        const SAMPLE: &str = "MMMMMMMMMMMMMMMM";
+        let p = <iced::Renderer as adv_text::Renderer>::Paragraph::with_text(adv_text::Text {
+            content: SAMPLE,
+            bounds: Size::INFINITE,
+            size: Pixels(pixel_size as f32),
+            line_height: adv_text::LineHeight::Relative(1.0),
+            font: font_mono(),
+            align_x: adv_text::Alignment::Left,
+            align_y: iced::alignment::Vertical::Top,
+            shaping: adv_text::Shaping::Basic,
+            wrapping: adv_text::Wrapping::None,
+        });
+        let measured = (p.min_width() / SAMPLE.len() as f32).max(pixel_size as f32 * 0.5);
+        cache.borrow_mut().insert(pixel_size, measured);
+        measured
+    })
+}
+
+fn hash_bytes(bytes: &[u8]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Splits `content` into visual line byte ranges `(start, end)` wrapped to `max_cols` characters,
+/// preferring word breaks on ASCII spaces/tabs while remaining safe on arbitrary UTF-8.
+fn wrap_visual_lines(content: &str, max_cols: usize, out: &mut Vec<(usize, usize)>) {
+    out.clear();
+    let max_cols = max_cols.max(1);
+    let base = content.as_ptr() as usize;
+
+    for logical in content.split('\n') {
+        let logical_start = logical.as_ptr() as usize - base;
+        let logical_end = logical_start + logical.len();
+        if logical.is_empty() {
+            out.push((logical_start, logical_end));
+            continue;
+        }
+
+        let mut seg_start = 0usize;
+        while seg_start < logical.len() {
+            let rem = &logical[seg_start..];
+            let mut last_space_end: Option<usize> = None;
+            let mut split_at: Option<usize> = None;
+
+            for (cols, (byte_idx, ch)) in rem.char_indices().enumerate() {
+                if cols == max_cols {
+                    split_at = Some(byte_idx);
+                    break;
+                }
+                if ch == ' ' || ch == '\t' {
+                    last_space_end = Some(byte_idx + ch.len_utf8());
+                }
+            }
+
+            let Some(hard_split) = split_at else {
+                out.push((logical_start + seg_start, logical_end));
+                break;
+            };
+
+            let advance = match last_space_end {
+                Some(space_end) if space_end > 0 => space_end,
+                _ => hard_split,
+            };
+            let trimmed_end = rem[..advance].trim_end_matches([' ', '\t']).len();
+            let line_end = if trimmed_end > 0 { trimmed_end } else { advance };
+            out.push((
+                logical_start + seg_start,
+                logical_start + seg_start + line_end,
+            ));
+            seg_start += advance;
+        }
+    }
+
+    if out.is_empty() {
+        out.push((0, 0));
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct WindowKey {
+    content_hash: u64,
+    content_len: usize,
+    first_line: usize,
+    last_line: usize,
+    width_px: u32,
+    pixel_size: u32,
+    line_height_bits: u32,
+}
+
+struct CachedWindow {
+    key: WindowKey,
+    paragraph: <iced::Renderer as adv_text::Renderer>::Paragraph,
+}
+
+#[derive(Default)]
+struct VirtualTextInner {
+    content_hash: u64,
+    content_len: usize,
+    max_cols: usize,
+    pixel_size: u32,
+    line_height_bits: u32,
+    layout_width_px: u32,
+    visual_lines: Vec<(usize, usize)>,
+    /// Single active visible-window paragraph: dropping the prior `Arc` on any change guarantees
+    /// `iced_graphics::text::paragraph::Weak::eq` detects damage even when `min_bounds` matches.
+    window: Option<CachedWindow>,
+    scratch: String,
+}
+
+impl VirtualTextInner {
+    fn ensure_lines(
+        &mut self,
+        content: &str,
+        avail_w: f32,
+        pixel_size: u32,
+        line_height_factor: f32,
+    ) {
+        let char_w = measure_mono_char_width(pixel_size);
+        let max_cols = ((avail_w / char_w).floor() as usize).max(1);
+        let content_hash = hash_bytes(content.as_bytes());
+        let width_px = avail_w.round().max(1.0) as u32;
+        let lh_bits = line_height_factor.to_bits();
+
+        if self.pixel_size != pixel_size
+            || self.line_height_bits != lh_bits
+            || self.layout_width_px != width_px
+        {
+            self.window = None;
+            self.layout_width_px = width_px;
+            self.pixel_size = pixel_size;
+            self.line_height_bits = lh_bits;
+        }
+
+        if self.content_hash != content_hash
+            || self.content_len != content.len()
+            || self.max_cols != max_cols
+            || self.visual_lines.is_empty()
+        {
+            wrap_visual_lines(content, max_cols, &mut self.visual_lines);
+            self.content_hash = content_hash;
+            self.content_len = content.len();
+            self.max_cols = max_cols;
+        }
+    }
+}
+
+#[derive(Default)]
+struct VirtualTextState(RefCell<VirtualTextInner>);
+
+/// Windowed monospace text widget: shapes and rasterizes only the lines intersecting `viewport`
+/// as a single visible-window `Paragraph` (1 damage rect, bounded 4-window cache).
+struct VirtualizedText<'a> {
+    content: &'a str,
+    pixel_size: u32,
+    text_color: Color,
+    line_height_factor: f32,
+}
+
+impl<Message> Widget<Message, iced::Theme, iced::Renderer> for VirtualizedText<'_> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<VirtualTextState>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(VirtualTextState::default())
+    }
+
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Shrink)
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        _renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        let avail_w = limits.max().width.max(1.0);
+        let line_h = (self.pixel_size as f32 * self.line_height_factor).max(1.0);
+        let mut inner = tree.state.downcast_ref::<VirtualTextState>().0.borrow_mut();
+        inner.ensure_lines(self.content, avail_w, self.pixel_size, self.line_height_factor);
+        let total_h = (inner.visual_lines.len().max(1) as f32) * line_h;
+        layout::Node::new(limits.resolve(
+            Length::Fill,
+            Length::Fixed(total_h),
+            Size::new(avail_w, total_h),
+        ))
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        _theme: &iced::Theme,
+        _style: &renderer::Style,
+        layout: Layout<'_>,
+        _cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        use iced::advanced::text::Renderer as _;
+
+        let bounds = layout.bounds();
+        let Some(clip_bounds) = bounds.intersection(viewport) else {
+            return;
+        };
+
+        let line_h = (self.pixel_size as f32 * self.line_height_factor).max(1.0);
+        let mut inner = tree.state.downcast_ref::<VirtualTextState>().0.borrow_mut();
+        if inner.visual_lines.is_empty() {
+            inner.ensure_lines(
+                self.content,
+                bounds.width.max(1.0),
+                self.pixel_size,
+                self.line_height_factor,
+            );
+        }
+
+        let total_lines = inner.visual_lines.len();
+        if total_lines == 0 {
+            return;
+        }
+
+        let vis_top = (clip_bounds.y - bounds.y).max(0.0);
+        let vis_bottom = (clip_bounds.y + clip_bounds.height - bounds.y).max(vis_top);
+        let first_line = ((vis_top / line_h).floor() as usize).saturating_sub(1);
+        let last_line = (((vis_bottom / line_h).ceil() as usize) + 1).min(total_lines);
+        if first_line >= last_line {
+            return;
+        }
+
+        let key = WindowKey {
+            content_hash: inner.content_hash,
+            content_len: inner.content_len,
+            first_line,
+            last_line,
+            width_px: bounds.width.round().max(1.0) as u32,
+            pixel_size: self.pixel_size,
+            line_height_bits: self.line_height_factor.to_bits(),
+        };
+
+        let hit = inner.window.as_ref().is_some_and(|w| w.key == key);
+        if !hit {
+            // Re-use scratch buffer to join ONLY the ~25 visible visual lines.
+            let mut scratch = std::mem::take(&mut inner.scratch);
+            scratch.clear();
+            for (offset, &(start, end)) in inner.visual_lines[first_line..last_line]
+                .iter()
+                .enumerate()
+            {
+                if offset > 0 {
+                    scratch.push('\n');
+                }
+                if let Some(slice) = self.content.get(start..end) {
+                    scratch.push_str(slice);
+                }
+            }
+            let win_h = ((last_line - first_line) as f32 + 1.0) * line_h;
+            let paragraph =
+                <iced::Renderer as adv_text::Renderer>::Paragraph::with_text(adv_text::Text {
+                    content: scratch.as_str(),
+                    bounds: Size::new(bounds.width.max(1.0), win_h),
+                    size: Pixels(self.pixel_size as f32),
+                    line_height: adv_text::LineHeight::Relative(self.line_height_factor),
+                    font: font_mono(),
+                    align_x: adv_text::Alignment::Left,
+                    align_y: iced::alignment::Vertical::Top,
+                    shaping: adv_text::Shaping::Auto,
+                    wrapping: adv_text::Wrapping::None,
+                });
+            // Keep scratch capacity bounded if an unusually tall window occurred.
+            if scratch.capacity() > 32 * 1024 {
+                scratch.shrink_to(8 * 1024);
+            }
+            inner.scratch = scratch;
+            // Dropping any previous CachedWindow invalidates its `Weak` handle so iced always repaints.
+            inner.window = Some(CachedWindow { key, paragraph });
+        }
+
+        if let Some(ref win) = inner.window {
+            renderer.fill_paragraph(
+                &win.paragraph,
+                Point::new(bounds.x, bounds.y + first_line as f32 * line_h),
+                self.text_color,
+                clip_bounds,
+            );
+        }
+    }
+
+    fn update(
+        &mut self,
+        _tree: &mut Tree,
+        _event: &Event,
+        _layout: Layout<'_>,
+        _cursor: mouse::Cursor,
+        _renderer: &iced::Renderer,
+        _clipboard: &mut dyn Clipboard,
+        _shell: &mut Shell<'_, Message>,
+        _viewport: &Rectangle,
+    ) {
+    }
+}
+
+impl<'a, Message: 'a> From<VirtualizedText<'a>> for Element<'a, Message> {
+    fn from(widget: VirtualizedText<'a>) -> Self {
+        Self::new(widget)
+    }
+}
+
 pub fn inset_text_view<'a, Message: 'a>(
     content_text: &'a str,
     pixel_size: u32,
@@ -782,13 +1113,12 @@ pub fn inset_text_view<'a, Message: 'a>(
     height: f32,
     scroll_id: Option<iced::widget::Id>,
 ) -> Element<'a, Message> {
-    let body = container(
-        text(content_text)
-            .font(font_mono())
-            .size(pixel_size)
-            .color(text_color)
-            .line_height(iced::widget::text::LineHeight::Relative(line_height_factor)),
-    )
+    let body = container(VirtualizedText {
+        content: content_text,
+        pixel_size,
+        text_color,
+        line_height_factor,
+    })
     .padding(18.0)
     .width(Length::Fill);
 
@@ -805,4 +1135,26 @@ pub fn inset_text_view<'a, Message: 'a>(
         .width(Length::Fill)
         .height(Length::Fixed(height))
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wrap_visual_lines;
+
+    #[test]
+    fn wrap_visual_lines_handles_empty_unicode_and_long_tokens() {
+        let mut lines = Vec::new();
+        wrap_visual_lines("", 40, &mut lines);
+        assert_eq!(lines, vec![(0, 0)]);
+
+        let text = "prima riga\n\ncittà €100 — descrizione molto lunga senza spazi: aaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        wrap_visual_lines(text, 20, &mut lines);
+        assert!(lines.len() >= 5);
+        for &(s, e) in &lines {
+            assert!(text.is_char_boundary(s) && text.is_char_boundary(e));
+            assert!(text[s..e].chars().count() <= 20);
+        }
+        assert_eq!(&text[lines[0].0..lines[0].1], "prima riga");
+        assert_eq!(&text[lines[1].0..lines[1].1], "");
+    }
 }

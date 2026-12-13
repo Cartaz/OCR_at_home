@@ -5,9 +5,10 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use iced::advanced::layout::{self, Layout};
+use iced::advanced::overlay;
 use iced::advanced::renderer;
 use iced::advanced::text::{self as adv_text, Paragraph as _};
-use iced::advanced::widget::{Tree, tree};
+use iced::advanced::widget::{Operation, Tree, tree};
 use iced::advanced::{Clipboard, Shell, Widget};
 use iced::widget::{
     Space, button, checkbox, column, container, pick_list, row, scrollable, text, text_input,
@@ -15,7 +16,7 @@ use iced::widget::{
 };
 use iced::{
     Alignment, Background, Border, Color, Element, Event, Font, Length, Padding, Pixels, Point,
-    Rectangle, Shadow, Size, mouse,
+    Rectangle, Shadow, Size, Vector, mouse,
 };
 use suite_ui::{CssNeuPreset, ThemeTokens};
 
@@ -1168,10 +1169,307 @@ pub fn inset_text_view<'a, Message: 'a>(
         .into()
 }
 
+/// Computes the tight union bounding box of real overlay widgets, descending through synthetic
+/// full-window `overlay::Group` container nodes so `overlay::Nested::draw` opens a tight layer
+/// instead of marking 100% of the window as damaged for tooltips and pick-list menus.
+fn collect_tight_overlay_bounds(
+    node: &layout::Node,
+    origin: Vector,
+    window: Size,
+    acc: &mut Option<Rectangle>,
+) {
+    let b = node.bounds();
+    let abs = Rectangle {
+        x: b.x + origin.x,
+        y: b.y + origin.y,
+        width: b.width,
+        height: b.height,
+    };
+    let is_synthetic_group = !node.children().is_empty()
+        && b.x.abs() < 0.5
+        && b.y.abs() < 0.5
+        && (b.width - window.width).abs() < 0.5
+        && (b.height - window.height).abs() < 0.5;
+    if is_synthetic_group {
+        let next_origin = Vector::new(abs.x, abs.y);
+        for child in node.children() {
+            collect_tight_overlay_bounds(child, next_origin, window, acc);
+        }
+        return;
+    }
+    if abs.width > 0.0 && abs.height > 0.0 {
+        *acc = Some(match *acc {
+            Some(prev) => prev.union(&abs),
+            None => abs,
+        });
+    }
+}
+
+struct TightOverlay<'a, Message> {
+    inner: overlay::Element<'a, Message, iced::Theme, iced::Renderer>,
+}
+
+impl<Message> overlay::Overlay<Message, iced::Theme, iced::Renderer> for TightOverlay<'_, Message> {
+    fn layout(&mut self, renderer: &iced::Renderer, bounds: Size) -> layout::Node {
+        let inner_node = self.inner.as_overlay_mut().layout(renderer, bounds);
+        let mut tight = None;
+        collect_tight_overlay_bounds(&inner_node, Vector::ZERO, bounds, &mut tight);
+        let window_rect = Rectangle::with_size(bounds);
+        let outer = tight
+            .and_then(|r| r.expand(2.0).intersection(&window_rect))
+            .filter(|r| r.width >= 1.0 && r.height >= 1.0)
+            .unwrap_or(window_rect);
+        layout::Node::with_children(
+            outer.size(),
+            vec![inner_node.translate(Vector::new(-outer.x, -outer.y))],
+        )
+        .translate(Vector::new(outer.x, outer.y))
+    }
+
+    fn draw(
+        &self,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+    ) {
+        if let Some(inner_layout) = layout.children().next() {
+            self.inner
+                .as_overlay()
+                .draw(renderer, theme, style, inner_layout, cursor);
+        }
+    }
+
+    fn operate(
+        &mut self,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        if let Some(inner_layout) = layout.children().next() {
+            self.inner
+                .as_overlay_mut()
+                .operate(inner_layout, renderer, operation);
+        }
+    }
+
+    fn update(
+        &mut self,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        if let Some(inner_layout) = layout.children().next() {
+            self.inner.as_overlay_mut().update(
+                event,
+                inner_layout,
+                cursor,
+                renderer,
+                clipboard,
+                shell,
+            );
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        layout.children().next().map_or(mouse::Interaction::None, |inner_layout| {
+            self.inner
+                .as_overlay()
+                .mouse_interaction(inner_layout, cursor, renderer)
+        })
+    }
+
+    fn overlay<'a>(
+        &'a mut self,
+        layout: Layout<'a>,
+        renderer: &iced::Renderer,
+    ) -> Option<overlay::Element<'a, Message, iced::Theme, iced::Renderer>> {
+        let inner_layout = layout.children().next()?;
+        let nested = self.inner.as_overlay_mut().overlay(inner_layout, renderer)?;
+        Some(overlay::Element::new(Box::new(TightOverlay { inner: nested })))
+    }
+
+    fn index(&self) -> f32 {
+        self.inner.as_overlay().index()
+    }
+}
+
+struct TightOverlayRoot<'a, Message> {
+    content: Element<'a, Message>,
+}
+
+/// Wraps the window root so any child overlay (`Tooltip`, `PickList` menu) uses tight layer
+/// bounds instead of triggering a 100% full-window damage redraw.
+pub fn tight_overlay_root<'a, Message: 'a>(
+    content: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    Element::new(TightOverlayRoot {
+        content: content.into(),
+    })
+}
+
+impl<Message> Widget<Message, iced::Theme, iced::Renderer> for TightOverlayRoot<'_, Message> {
+    fn tag(&self) -> tree::Tag {
+        self.content.as_widget().tag()
+    }
+
+    fn state(&self) -> tree::State {
+        self.content.as_widget().state()
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn size_hint(&self) -> Size<Length> {
+        self.content.as_widget().size_hint()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.content
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &iced::Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
+        let inner = self.content.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )?;
+        Some(overlay::Element::new(Box::new(TightOverlay { inner })))
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{choose_shaping, wrap_visual_lines};
+    use super::{choose_shaping, collect_tight_overlay_bounds, wrap_visual_lines};
+    use iced::advanced::layout;
     use iced::advanced::text::Shaping;
+    use iced::{Rectangle, Size, Vector};
+
+    #[test]
+    fn tight_overlay_bounds_descends_through_full_window_groups() {
+        let window = Size::new(1237.0, 836.0);
+        let tip = layout::Node::new(Size::new(96.0, 26.0)).translate(Vector::new(110.0, 420.0));
+        let inner_group = layout::Node::with_children(window, vec![tip]);
+        let outer_group = layout::Node::with_children(window, vec![inner_group]);
+        let mut tight = None;
+        collect_tight_overlay_bounds(&outer_group, Vector::ZERO, window, &mut tight);
+        assert_eq!(
+            tight,
+            Some(Rectangle {
+                x: 110.0,
+                y: 420.0,
+                width: 96.0,
+                height: 26.0,
+            })
+        );
+    }
 
     #[test]
     fn choose_shaping_uses_basic_for_latin_and_advanced_for_complex_scripts() {

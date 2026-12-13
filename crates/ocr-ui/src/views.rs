@@ -14,8 +14,8 @@ use crate::widgets::{
     SelectOption, chip, field_label, font_mono, font_ui_bold, font_ui_semibold, hairline,
     inset_text_view, meta_text, nav_button, neu_button, neu_checkbox, neu_compact_text_button,
     neu_icon_button, neu_select, neu_text_input, panel, progress_block, scrollbar_style,
-    section_heading, setting_row, status_dot, status_pill, transparent_button_style,
-    virtualized_mono_text,
+    section_heading, setting_row, status_dot, status_pill, tight_overlay_root,
+    transparent_button_style, virtualized_mono_text,
 };
 
 pub fn render_root(app: &App) -> Element<'_, Message> {
@@ -38,7 +38,7 @@ pub fn render_root(app: &App) -> Element<'_, Message> {
 
     // The theme already fills the window: a second full-window background would be redrawn in
     // full for every area that changes.
-    window_root(root).into()
+    tight_overlay_root(window_root(root))
 }
 
 fn nav_items() -> &'static [(ActiveView, &'static str, IconName, &'static str)] {

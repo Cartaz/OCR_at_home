@@ -826,8 +826,9 @@ fn hash_bytes(bytes: &[u8]) -> u64 {
 /// Tab stops used by `cosmic-text` (`Buffer::tab_width` default), in cells from the line start.
 const TAB_CELLS: f32 = 8.0;
 
-/// Most distinct characters measured per thread before the cache starts over.
-const MAX_MEASURED_CHARS: usize = 4096;
+/// Most distinct characters measured per thread before the cache starts over: well above the
+/// character set of any real document (about 16 bytes each).
+const MAX_MEASURED_CHARS: usize = 16 * 1024;
 
 thread_local! {
     /// Measured advance of non-ASCII characters, per font size.
@@ -866,7 +867,8 @@ fn measure_char_advance(ch: char, pixel_size: u32) -> f32 {
 /// Rendered advance of `ch` (tabs excluded) for a monospace cell of `cell` px.
 fn char_advance(ch: char, cell: f32, pixel_size: u32) -> f32 {
     match ch {
-        ' '..='~' => cell,
+        // Drawn by the monospace font itself (see `choose_shaping`).
+        c if is_basic_shaping_char(c) => cell,
         // Emoji presentation selector: the emoji it follows is drawn about one cell wider.
         '\u{FE0F}' => cell,
         _ => match UnicodeWidthChar::width(ch) {
@@ -884,8 +886,9 @@ fn is_wide(ch: char) -> bool {
     !ch.is_ascii() && UnicodeWidthChar::width(ch) == Some(2)
 }
 
-/// Byte ranges of the lines of `content`, split like `cosmic-text`'s `LineIter`
-/// (`\r\n`, `\n\r`, `\r` and `\n` each end one line; a final line ending opens no new line).
+/// Byte ranges of the lines of `content`, split like `cosmic-text`'s `Buffer::set_text`
+/// (`\r\n`, `\n\r`, `\r` and `\n` each end one line, and the text always ends with a line
+/// that has no ending, empty after a final line ending).
 fn logical_lines(content: &str, mut each: impl FnMut(usize, usize)) {
     let mut start = 0;
     while let Some(i) = content[start..].find(['\r', '\n']) {
@@ -899,10 +902,11 @@ fn logical_lines(content: &str, mut each: impl FnMut(usize, usize)) {
                 1
             };
     }
-    if start < content.len() {
-        each(start, content.len());
-    }
+    each(start, content.len());
 }
+
+/// Slack for the float sum of many cells against a width that holds exactly that many.
+const WRAP_TOLERANCE: f32 = 0.01;
 
 /// Splits `content` into visual line byte ranges `(start, end)` no wider than `max_w`, given each
 /// character's advance and the tab stop width, breaking after spaces/tabs and around wide (CJK)
@@ -915,8 +919,7 @@ fn wrap_visual_lines(
     out: &mut Vec<(usize, usize)>,
 ) {
     out.clear();
-    // Tolerance for the float sum of many cells against a width that holds exactly that many.
-    let max_w = max_w.max(1.0) + 0.01;
+    let max_w = max_w.max(1.0) + WRAP_TOLERANCE;
     let tab_w = tab_w.max(1.0);
 
     logical_lines(content, |logical_start, logical_end| {
@@ -1004,7 +1007,7 @@ struct CachedWindow {
 struct VirtualTextInner {
     content_hash: u64,
     content_len: usize,
-    content_ascii: bool,
+    content_cells_only: bool,
     /// What the current `visual_lines` were wrapped for (see `wrap_key`).
     wrap_key: (u32, u64),
     pixel_size: u32,
@@ -1043,14 +1046,18 @@ impl VirtualTextInner {
         let content_changed =
             self.content_hash != content_hash || self.content_len != content.len();
         if content_changed {
-            self.content_ascii = content.is_ascii();
+            self.content_cells_only = content.is_ascii()
+                || content
+                    .chars()
+                    .all(|c| c.is_ascii() || is_basic_shaping_char(c));
         }
-        // ASCII text wraps the same for every width holding the same number of cells, so a live
-        // resize re-wraps it only when a cell is gained or lost.
+        // Text made only of one-cell characters wraps the same for every width holding the same
+        // number of cells, so a live resize re-wraps it only when a cell is gained or lost.
         let wrap_key = (
             char_w.to_bits(),
-            if self.content_ascii {
-                (avail_w / char_w).floor() as u64
+            if self.content_cells_only {
+                // Same tolerance as `wrap_visual_lines`.
+                ((avail_w.max(1.0) + WRAP_TOLERANCE) / char_w).floor() as u64
             } else {
                 u64::from(avail_w.to_bits()) | 1 << 32
             },
@@ -1073,14 +1080,20 @@ impl VirtualTextInner {
 #[derive(Default)]
 struct VirtualTextState(RefCell<VirtualTextInner>);
 
+/// Printable characters every monospace font covers (ASCII, Latin-1 and common typographic
+/// punctuation), so they need no font fallback and take exactly one cell.
+#[inline]
+fn is_basic_shaping_char(c: char) -> bool {
+    matches!(c, ' '..='~' | '\u{00A0}'..='\u{00FF}')
+        || matches!(c, '–' | '—' | '‘' | '’' | '“' | '”' | '•' | '…' | '€')
+}
+
 #[inline]
 fn choose_shaping(content: &str) -> adv_text::Shaping {
     if content.is_ascii()
-        || content.chars().all(|c| {
-            c.is_ascii()
-                || ('\u{00A0}'..='\u{00FF}').contains(&c)
-                || matches!(c, '–' | '—' | '‘' | '’' | '“' | '”' | '•' | '…' | '€')
-        })
+        || content
+            .chars()
+            .all(|c| c.is_ascii() || is_basic_shaping_char(c))
     {
         adv_text::Shaping::Basic
     } else {
@@ -1207,7 +1220,8 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for VirtualizedText<'
                     size: Pixels(self.pixel_size as f32),
                     line_height: adv_text::LineHeight::Relative(self.line_height_factor),
                     font: font_mono(),
-                    align_x: adv_text::Alignment::Left,
+                    // As `text()` did: right-to-left lines stay right-aligned.
+                    align_x: adv_text::Alignment::Default,
                     align_y: iced::alignment::Vertical::Top,
                     shaping: choose_shaping(scratch.as_str()),
                     wrapping: adv_text::Wrapping::None,
@@ -1689,6 +1703,8 @@ mod tests {
     #[test]
     fn char_advance_widens_emoji_presentation_and_skips_combining_marks() {
         assert_eq!(char_advance('a', 7.0, 13), 7.0);
+        assert_eq!(char_advance('è', 7.0, 13), 7.0);
+        assert_eq!(char_advance('€', 7.0, 13), 7.0);
         // "❤️" = U+2764 + U+FE0F: the selector adds the cell the colour emoji needs.
         assert_eq!(char_advance('\u{FE0F}', 7.0, 13), 7.0);
         assert_eq!(char_advance('\u{0301}', 7.0, 13), 0.0);
@@ -1701,7 +1717,7 @@ mod tests {
 
     #[test]
     fn wrap_visual_lines_splits_lines_like_cosmic_text() {
-        assert_eq!(wrapped("uno\r\ndue\r\n", 40), vec!["uno", "due"]);
+        assert_eq!(wrapped("uno\r\ndue\r\n", 40), vec!["uno", "due", ""]);
         // A lone `\r` and `\n\r` also end a line, as cosmic-text draws them.
         assert_eq!(
             wrapped("Totale\r 12,00\nRiga 2", 40),

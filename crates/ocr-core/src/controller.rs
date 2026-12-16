@@ -701,26 +701,34 @@ impl AppController {
             .settings_save_lock
             .lock()
             .map_err(|_| OcrError::Runtime("Settings save lock poisoned".to_string()))?;
-        let current = self.settings();
-        let updated = current.apply_patch(&patch)?;
-        // The snapshot also carries any in-memory change that was still waiting for the disk.
+        // Cleared before the snapshot: an in-memory change made after it marks the settings dirty
+        // again, so it still reaches the disk later.
         let was_dirty = self.settings_dirty.swap(false, Ordering::SeqCst);
-        if let Err(err) = (self.settings_saver)(&updated) {
-            if was_dirty {
-                self.settings_dirty.store(true, Ordering::SeqCst);
+        let current = self.settings();
+        let updated = match current.apply_patch(&patch) {
+            Ok(updated) => updated,
+            Err(err) => {
+                self.settings_dirty.fetch_or(was_dirty, Ordering::SeqCst);
+                return Err(err);
             }
+        };
+        if let Err(err) = (self.settings_saver)(&updated) {
+            self.settings_dirty.fetch_or(was_dirty, Ordering::SeqCst);
             return Err(err);
         }
-        {
+        let updated = {
             let mut guard = self
                 .state
                 .lock()
                 .map_err(|_| OcrError::Runtime("Controller lock poisoned".to_string()))?;
+            // Re-apply to the live settings so an in-memory change made meanwhile is kept.
+            let updated = guard.settings.apply_patch(&patch).unwrap_or(updated);
             guard.settings = updated.clone();
             if patch.model_auto_unload_minutes.is_some() {
                 guard.idle_since = Instant::now();
             }
-        }
+            updated
+        };
         self.bus.emit(AppEvent::ConfigChanged {
             non_geometry: patch.has_non_geometry_changes(),
         });
@@ -953,5 +961,56 @@ mod tests {
 
         ctrl.shutdown();
         assert_eq!(saves.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn update_settings_keeps_an_in_memory_change_made_while_it_saves() {
+        let ctrl_slot: Arc<std::sync::OnceLock<std::sync::Weak<AppController>>> =
+            Arc::new(std::sync::OnceLock::new());
+        let saved = Arc::new(Mutex::new(Vec::<Settings>::new()));
+        let (slot_cb, saved_cb) = (Arc::clone(&ctrl_slot), Arc::clone(&saved));
+        let saver: SettingsSaver = Arc::new(move |s: &Settings| {
+            let first = {
+                let mut saved = saved_cb.lock().unwrap();
+                saved.push(s.clone());
+                saved.len() == 1
+            };
+            // The first save races with a Save click handled in memory.
+            if first && let Some(ctrl) = slot_cb.get().and_then(std::sync::Weak::upgrade) {
+                ctrl.apply_settings_in_memory(SettingsPatch {
+                    preprocessing_enabled: Some(false),
+                    ..Default::default()
+                })
+                .expect("valid patch");
+            }
+            Ok(())
+        });
+        let engine = Arc::new(OcrEngine::new(Arc::new(|| -> Box<dyn OcrBackend> {
+            unreachable!("no backend needed")
+        })));
+        let ctrl = AppController::with_saver(
+            Settings::default(),
+            saver,
+            EventBus::new(),
+            engine,
+            Arc::new(NoopProbe),
+        );
+        ctrl_slot.set(Arc::downgrade(&ctrl)).unwrap();
+
+        let updated = ctrl
+            .update_settings(SettingsPatch {
+                window_width: Some(1300),
+                ..Default::default()
+            })
+            .expect("valid patch");
+        assert_eq!(updated.window_width, 1300);
+        assert!(!updated.preprocessing_enabled, "in-memory change was lost");
+
+        // The racing change is still unsaved, so the next background save writes it.
+        ctrl.persist_current_settings().expect("persist succeeds");
+        let saved = saved.lock().unwrap();
+        assert_eq!(saved.len(), 2);
+        assert!(!saved[1].preprocessing_enabled);
+        assert_eq!(saved[1].window_width, 1300);
     }
 }

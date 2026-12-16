@@ -823,54 +823,130 @@ fn hash_bytes(bytes: &[u8]) -> u64 {
     hasher.finish()
 }
 
-/// Tab stops used by `cosmic-text` (`Buffer::tab_width` default), counted from the line start.
-const TAB_COLS: usize = 8;
+/// Tab stops used by `cosmic-text` (`Buffer::tab_width` default), in cells from the line start.
+const TAB_CELLS: f32 = 8.0;
 
-/// Monospace cells taken by `ch` at column `col`: tabs jump to the next stop, East Asian wide
-/// characters and emoji take two cells, combining marks none.
-fn char_cols(ch: char, col: usize) -> usize {
+/// Most distinct characters measured per thread before the cache starts over.
+const MAX_MEASURED_CHARS: usize = 4096;
+
+thread_local! {
+    /// Measured advance of non-ASCII characters, per font size.
+    static CHAR_ADVANCES: RefCell<HashMap<(u32, char), f32>> = RefCell::new(HashMap::new());
+}
+
+/// Advance of `ch` alone in the monospace font, including font fallback (CJK, emoji, scripts the
+/// monospace font lacks are drawn by proportional fonts that are wider or narrower than a cell).
+fn measure_char_advance(ch: char, pixel_size: u32) -> f32 {
+    CHAR_ADVANCES.with(|cache| {
+        if let Some(&w) = cache.borrow().get(&(pixel_size, ch)) {
+            return w;
+        }
+        let mut buf = [0u8; 4];
+        let p = <iced::Renderer as adv_text::Renderer>::Paragraph::with_text(adv_text::Text {
+            content: ch.encode_utf8(&mut buf),
+            bounds: Size::INFINITE,
+            size: Pixels(pixel_size as f32),
+            line_height: adv_text::LineHeight::Relative(1.0),
+            font: font_mono(),
+            align_x: adv_text::Alignment::Left,
+            align_y: iced::alignment::Vertical::Top,
+            shaping: adv_text::Shaping::Advanced,
+            wrapping: adv_text::Wrapping::None,
+        });
+        let measured = p.min_width();
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= MAX_MEASURED_CHARS {
+            cache.clear();
+        }
+        cache.insert((pixel_size, ch), measured);
+        measured
+    })
+}
+
+/// Rendered advance of `ch` (tabs excluded) for a monospace cell of `cell` px.
+fn char_advance(ch: char, cell: f32, pixel_size: u32) -> f32 {
     match ch {
-        ' '..='~' => 1,
-        '\t' => TAB_COLS - col % TAB_COLS,
-        _ => UnicodeWidthChar::width(ch).unwrap_or(1),
+        ' '..='~' => cell,
+        // Emoji presentation selector: the emoji it follows is drawn about one cell wider.
+        '\u{FE0F}' => cell,
+        _ => match UnicodeWidthChar::width(ch) {
+            // Combining marks draw over the previous character.
+            Some(0) => 0.0,
+            // Control characters.
+            None => cell,
+            Some(_) => measure_char_advance(ch, pixel_size),
+        },
     }
 }
 
-/// Splits `content` into visual line byte ranges `(start, end)` that fit in `max_cols` monospace
-/// cells, breaking after spaces/tabs and around wide (CJK) characters like `cosmic-text` does,
-/// while remaining safe on arbitrary UTF-8.
-fn wrap_visual_lines(content: &str, max_cols: usize, out: &mut Vec<(usize, usize)>) {
-    out.clear();
-    let max_cols = max_cols.max(1);
-    let base = content.as_ptr() as usize;
+/// East Asian wide characters (CJK) allow a line break before and after them.
+fn is_wide(ch: char) -> bool {
+    !ch.is_ascii() && UnicodeWidthChar::width(ch) == Some(2)
+}
 
-    for logical in content.split('\n') {
-        // `\r\n` endings: the `\r` is part of the line break, not of the text.
-        let logical = logical.strip_suffix('\r').unwrap_or(logical);
-        let logical_start = logical.as_ptr() as usize - base;
-        let logical_end = logical_start + logical.len();
+/// Byte ranges of the lines of `content`, split like `cosmic-text`'s `LineIter`
+/// (`\r\n`, `\n\r`, `\r` and `\n` each end one line; a final line ending opens no new line).
+fn logical_lines(content: &str, mut each: impl FnMut(usize, usize)) {
+    let mut start = 0;
+    while let Some(i) = content[start..].find(['\r', '\n']) {
+        let end = start + i;
+        each(start, end);
+        let after = &content[end..];
+        start = end
+            + if after.starts_with("\r\n") || after.starts_with("\n\r") {
+                2
+            } else {
+                1
+            };
+    }
+    if start < content.len() {
+        each(start, content.len());
+    }
+}
+
+/// Splits `content` into visual line byte ranges `(start, end)` no wider than `max_w`, given each
+/// character's advance and the tab stop width, breaking after spaces/tabs and around wide (CJK)
+/// characters like `cosmic-text` does, while remaining safe on arbitrary UTF-8.
+fn wrap_visual_lines(
+    content: &str,
+    max_w: f32,
+    tab_w: f32,
+    advance: impl Fn(char) -> f32,
+    out: &mut Vec<(usize, usize)>,
+) {
+    out.clear();
+    // Tolerance for the float sum of many cells against a width that holds exactly that many.
+    let max_w = max_w.max(1.0) + 0.01;
+    let tab_w = tab_w.max(1.0);
+
+    logical_lines(content, |logical_start, logical_end| {
+        let logical = &content[logical_start..logical_end];
         if logical.is_empty() {
             out.push((logical_start, logical_end));
-            continue;
+            return;
         }
 
         let mut seg_start = 0usize;
         while seg_start < logical.len() {
             let rem = &logical[seg_start..];
-            let mut cols = 0usize;
+            let mut x = 0.0f32;
             // Byte offset where the next visual line may start without splitting a word.
             let mut last_break: Option<usize> = None;
             let mut split: Option<(usize, char)> = None;
 
             for (byte_idx, ch) in rem.char_indices() {
-                let w = char_cols(ch, cols);
+                let w = if ch == '\t' {
+                    ((x / tab_w).floor() + 1.0) * tab_w - x
+                } else {
+                    advance(ch)
+                };
                 // Always keep at least one character per line, even if it is wider than the view.
-                if cols + w > max_cols && byte_idx > 0 {
+                if x + w > max_w && byte_idx > 0 {
                     split = Some((byte_idx, ch));
                     break;
                 }
-                cols += w;
-                if ch == ' ' || ch == '\t' || w >= 2 {
+                x += w;
+                if ch == ' ' || ch == '\t' || is_wide(ch) {
                     last_break = Some(byte_idx + ch.len_utf8());
                 }
             }
@@ -880,28 +956,28 @@ fn wrap_visual_lines(content: &str, max_cols: usize, out: &mut Vec<(usize, usize
                 break;
             };
 
-            let advance = if split_ch == ' ' || split_ch == '\t' {
+            let next_start = if split_ch == ' ' || split_ch == '\t' {
                 // The line is full right before a blank: break there and drop the blank.
                 hard_split + split_ch.len_utf8()
-            } else if char_cols(split_ch, cols) >= 2 {
+            } else if is_wide(split_ch) {
                 // Wide characters can start a new line on their own.
                 hard_split
             } else {
                 last_break.unwrap_or(hard_split)
             };
-            let trimmed_end = rem[..advance].trim_end_matches([' ', '\t']).len();
+            let trimmed_end = rem[..next_start].trim_end_matches([' ', '\t']).len();
             let line_end = if trimmed_end > 0 {
                 trimmed_end
             } else {
-                advance
+                next_start
             };
             out.push((
                 logical_start + seg_start,
                 logical_start + seg_start + line_end,
             ));
-            seg_start += advance;
+            seg_start += next_start;
         }
-    }
+    });
 
     if out.is_empty() {
         out.push((0, 0));
@@ -928,7 +1004,9 @@ struct CachedWindow {
 struct VirtualTextInner {
     content_hash: u64,
     content_len: usize,
-    max_cols: usize,
+    content_ascii: bool,
+    /// What the current `visual_lines` were wrapped for (see `wrap_key`).
+    wrap_key: (u32, u64),
     pixel_size: u32,
     line_height_bits: u32,
     layout_width_px: u32,
@@ -948,7 +1026,6 @@ impl VirtualTextInner {
         line_height_factor: f32,
     ) {
         let char_w = measure_mono_char_width(pixel_size);
-        let max_cols = ((avail_w / char_w).floor() as usize).max(1);
         let content_hash = hash_bytes(content.as_bytes());
         let width_px = avail_w.round().max(1.0) as u32;
         let lh_bits = line_height_factor.to_bits();
@@ -963,15 +1040,32 @@ impl VirtualTextInner {
             self.line_height_bits = lh_bits;
         }
 
-        if self.content_hash != content_hash
-            || self.content_len != content.len()
-            || self.max_cols != max_cols
-            || self.visual_lines.is_empty()
-        {
-            wrap_visual_lines(content, max_cols, &mut self.visual_lines);
+        let content_changed =
+            self.content_hash != content_hash || self.content_len != content.len();
+        if content_changed {
+            self.content_ascii = content.is_ascii();
+        }
+        // ASCII text wraps the same for every width holding the same number of cells, so a live
+        // resize re-wraps it only when a cell is gained or lost.
+        let wrap_key = (
+            char_w.to_bits(),
+            if self.content_ascii {
+                (avail_w / char_w).floor() as u64
+            } else {
+                u64::from(avail_w.to_bits()) | 1 << 32
+            },
+        );
+        if content_changed || self.wrap_key != wrap_key || self.visual_lines.is_empty() {
+            wrap_visual_lines(
+                content,
+                avail_w,
+                char_w * TAB_CELLS,
+                |ch| char_advance(ch, char_w, pixel_size),
+                &mut self.visual_lines,
+            );
             self.content_hash = content_hash;
             self.content_len = content.len();
-            self.max_cols = max_cols;
+            self.wrap_key = wrap_key;
         }
     }
 }
@@ -1207,6 +1301,9 @@ pub fn inset_text_view<'a, Message: 'a>(
 /// Computes the tight union bounding box of real overlay widgets, descending through synthetic
 /// full-window `overlay::Group` container nodes so `overlay::Nested::draw` opens a tight layer
 /// instead of marking 100% of the window as damaged for tooltips and pick-list menus.
+///
+/// A full-window node with children is taken for such a group, so an overlay that paints the
+/// whole window itself (a modal backdrop) would be clipped to its children: this app has none.
 fn collect_tight_overlay_bounds(
     node: &layout::Node,
     origin: Vector,
@@ -1490,7 +1587,10 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for TightOverlayRoot<
 
 #[cfg(test)]
 mod tests {
-    use super::{choose_shaping, collect_tight_overlay_bounds, wrap_visual_lines};
+    use super::{
+        TAB_CELLS, UnicodeWidthChar, char_advance, choose_shaping, collect_tight_overlay_bounds,
+        wrap_visual_lines,
+    };
     use iced::advanced::layout;
     use iced::advanced::text::Shaping;
     use iced::{Rectangle, Size, Vector};
@@ -1529,11 +1629,12 @@ mod tests {
     #[test]
     fn wrap_visual_lines_handles_empty_unicode_and_long_tokens() {
         let mut lines = Vec::new();
-        wrap_visual_lines("", 40, &mut lines);
+        let cells = |ch: char| UnicodeWidthChar::width(ch).unwrap_or(1) as f32;
+        wrap_visual_lines("", 40.0, TAB_CELLS, cells, &mut lines);
         assert_eq!(lines, vec![(0, 0)]);
 
         let text = "prima riga\n\ncittà €100 — descrizione molto lunga senza spazi: aaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-        wrap_visual_lines(text, 20, &mut lines);
+        wrap_visual_lines(text, 20.0, TAB_CELLS, cells, &mut lines);
         assert!(lines.len() >= 5);
         for &(s, e) in &lines {
             assert!(text.is_char_boundary(s) && text.is_char_boundary(e));
@@ -1543,9 +1644,11 @@ mod tests {
         assert_eq!(&text[lines[1].0..lines[1].1], "");
     }
 
+    /// Wraps with one cell per column: two for wide characters, as unicode-width says.
     fn wrapped(text: &str, max_cols: usize) -> Vec<&str> {
         let mut lines = Vec::new();
-        wrap_visual_lines(text, max_cols, &mut lines);
+        let cells = |ch: char| UnicodeWidthChar::width(ch).unwrap_or(1) as f32;
+        wrap_visual_lines(text, max_cols as f32, TAB_CELLS, cells, &mut lines);
         lines.iter().map(|&(s, e)| &text[s..e]).collect()
     }
 
@@ -1573,12 +1676,37 @@ mod tests {
     }
 
     #[test]
+    fn wrap_visual_lines_uses_the_measured_advance_of_each_character() {
+        // A fallback-font glyph 1.6 cells wide: two fit in 4 cells, three do not.
+        let advance = |ch: char| if ch == 'ह' { 1.6 } else { 1.0 };
+        let text = "हहहहह";
+        let mut lines = Vec::new();
+        wrap_visual_lines(text, 4.0, TAB_CELLS, advance, &mut lines);
+        let lines: Vec<&str> = lines.iter().map(|&(s, e)| &text[s..e]).collect();
+        assert_eq!(lines, vec!["हह", "हह", "ह"]);
+    }
+
+    #[test]
+    fn char_advance_widens_emoji_presentation_and_skips_combining_marks() {
+        assert_eq!(char_advance('a', 7.0, 13), 7.0);
+        // "❤️" = U+2764 + U+FE0F: the selector adds the cell the colour emoji needs.
+        assert_eq!(char_advance('\u{FE0F}', 7.0, 13), 7.0);
+        assert_eq!(char_advance('\u{0301}', 7.0, 13), 0.0);
+    }
+
+    #[test]
     fn wrap_visual_lines_breaks_at_a_blank_that_ends_a_full_line() {
         assert_eq!(wrapped("aaa bbb ccc", 7), vec!["aaa bbb", "ccc"]);
     }
 
     #[test]
-    fn wrap_visual_lines_drops_carriage_returns_of_crlf_endings() {
-        assert_eq!(wrapped("uno\r\ndue\r\n", 40), vec!["uno", "due", ""]);
+    fn wrap_visual_lines_splits_lines_like_cosmic_text() {
+        assert_eq!(wrapped("uno\r\ndue\r\n", 40), vec!["uno", "due"]);
+        // A lone `\r` and `\n\r` also end a line, as cosmic-text draws them.
+        assert_eq!(
+            wrapped("Totale\r 12,00\nRiga 2", 40),
+            vec!["Totale", " 12,00", "Riga 2"]
+        );
+        assert_eq!(wrapped("a\n\rb\n\nc", 40), vec!["a", "b", "", "c"]);
     }
 }

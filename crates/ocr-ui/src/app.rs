@@ -1085,7 +1085,14 @@ impl App {
             Message::SettingsPersisted(res) => {
                 if let Err(err) = res {
                     tracing::warn!("Salvataggio impostazioni fallito: {err}");
-                    self.show_notice("Impostazioni non salvate", err, "", true);
+                    self.show_notice(
+                        "Impostazioni non salvate",
+                        "Le preferenze sono attive ma non è stato possibile scriverle su disco: \
+                         verranno ritentate alla chiusura."
+                            .to_string(),
+                        err,
+                        true,
+                    );
                 }
                 Task::none()
             }

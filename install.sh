@@ -11,7 +11,7 @@ CACHE_DIR="$SCRIPT_DIR/.cache"
 LLAMA_SRC="$CACHE_DIR/llama.cpp"
 LLAMA_BUILD="$LLAMA_SRC/build-glm-ocr-sycl"
 LLAMA_CPP_REPO="https://github.com/ggml-org/llama.cpp.git"
-LLAMA_CPP_COMMIT="07822bddf80d73f1168e592c52e69caaff820f9c"
+LLAMA_CPP_COMMIT="7b923e60af99239b876f33c192b736623ab573cf"
 APP_ID="com.glm-ocr.app"
 SYCL_DEVICE_SELECTOR="${ONEAPI_DEVICE_SELECTOR:-level_zero:0}"
 

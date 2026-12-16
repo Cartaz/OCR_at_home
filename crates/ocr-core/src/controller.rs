@@ -1,6 +1,7 @@
 //! Central application controller and operation coordinator.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -60,6 +61,8 @@ pub struct AppController {
     process_manager: Arc<ProcessManager>,
     settings_saver: SettingsSaver,
     settings_save_lock: Mutex<()>,
+    /// Set by [`AppController::apply_settings_in_memory`] until the change reaches the disk.
+    settings_dirty: AtomicBool,
     state: Arc<Mutex<ControllerState>>,
 }
 
@@ -129,6 +132,7 @@ impl AppController {
             process_manager,
             settings_saver,
             settings_save_lock: Mutex::new(()),
+            settings_dirty: AtomicBool::new(false),
             state,
         })
     }
@@ -699,7 +703,14 @@ impl AppController {
             .map_err(|_| OcrError::Runtime("Settings save lock poisoned".to_string()))?;
         let current = self.settings();
         let updated = current.apply_patch(&patch)?;
-        (self.settings_saver)(&updated)?;
+        // The snapshot also carries any in-memory change that was still waiting for the disk.
+        let was_dirty = self.settings_dirty.swap(false, Ordering::SeqCst);
+        if let Err(err) = (self.settings_saver)(&updated) {
+            if was_dirty {
+                self.settings_dirty.store(true, Ordering::SeqCst);
+            }
+            return Err(err);
+        }
         {
             let mut guard = self
                 .state
@@ -731,20 +742,28 @@ impl AppController {
             }
             updated
         };
+        self.settings_dirty.store(true, Ordering::SeqCst);
         self.bus.emit(AppEvent::ConfigChanged {
             non_geometry: patch.has_non_geometry_changes(),
         });
         Ok(updated)
     }
 
-    /// Serializes and persists the latest in-memory settings snapshot to disk.
+    /// Writes the latest in-memory settings to disk, if any change is still unsaved.
     pub fn persist_current_settings(&self) -> Result<(), OcrError> {
         let _save_guard = self
             .settings_save_lock
             .lock()
             .map_err(|_| OcrError::Runtime("Settings save lock poisoned".to_string()))?;
+        if !self.settings_dirty.swap(false, Ordering::SeqCst) {
+            return Ok(());
+        }
         let latest = self.settings();
-        (self.settings_saver)(&latest)
+        let result = (self.settings_saver)(&latest);
+        if result.is_err() {
+            self.settings_dirty.store(true, Ordering::SeqCst);
+        }
+        result
     }
 
     pub fn request_save_single_result(
@@ -805,8 +824,10 @@ impl AppController {
 
         self.output_workflow.shutdown();
         self.engine.shutdown();
-        // Wait for any in-flight asynchronous settings persistence to finish before exit.
-        drop(self.settings_save_lock.lock());
+        // A background save may not have started yet: write any unsaved change before exit.
+        if let Err(err) = self.persist_current_settings() {
+            tracing::warn!("Settings not saved at shutdown: {err}");
+        }
         if let Ok(mut guard) = self.state.lock() {
             guard.initialized = false;
         }
@@ -891,6 +912,9 @@ mod tests {
 
         ctrl.persist_current_settings().expect("persist succeeds");
         assert_eq!(saves.load(Ordering::SeqCst), 1);
+        // Nothing left to write: a second background save is a no-op.
+        ctrl.persist_current_settings().expect("persist succeeds");
+        assert_eq!(saves.load(Ordering::SeqCst), 1);
         assert!(
             !last_saved
                 .lock()
@@ -899,5 +923,35 @@ mod tests {
                 .unwrap()
                 .preprocessing_enabled
         );
+    }
+
+    #[test]
+    fn shutdown_writes_settings_whose_background_save_never_ran() {
+        let saves = Arc::new(AtomicUsize::new(0));
+        let saves_cb = Arc::clone(&saves);
+        let saver: SettingsSaver = Arc::new(move |_: &Settings| {
+            saves_cb.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        });
+        let engine = Arc::new(OcrEngine::new(Arc::new(|| -> Box<dyn OcrBackend> {
+            unreachable!("no backend needed")
+        })));
+        let ctrl = AppController::with_saver(
+            Settings::default(),
+            saver,
+            EventBus::new(),
+            engine,
+            Arc::new(NoopProbe),
+        );
+
+        ctrl.apply_settings_in_memory(SettingsPatch {
+            preprocessing_enabled: Some(false),
+            ..Default::default()
+        })
+        .expect("valid patch");
+        assert_eq!(saves.load(Ordering::SeqCst), 0);
+
+        ctrl.shutdown();
+        assert_eq!(saves.load(Ordering::SeqCst), 1);
     }
 }

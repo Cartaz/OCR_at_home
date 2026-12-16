@@ -21,6 +21,7 @@ tracing-subscriber.workspace = true
 arboard.workspace = true
 image.workspace = true
 jiff.workspace = true
+unicode-width.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

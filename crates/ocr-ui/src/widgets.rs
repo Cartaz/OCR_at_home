@@ -19,6 +19,7 @@ use iced::{
     Rectangle, Shadow, Size, Vector, mouse,
 };
 use suite_ui::{CssNeuPreset, ThemeTokens};
+use unicode_width::UnicodeWidthChar;
 
 use crate::icons::{IconCache, IconName, IconTone};
 use crate::neu_surface::css_neu_surface;
@@ -822,14 +823,30 @@ fn hash_bytes(bytes: &[u8]) -> u64 {
     hasher.finish()
 }
 
-/// Splits `content` into visual line byte ranges `(start, end)` wrapped to `max_cols` characters,
-/// preferring word breaks on ASCII spaces/tabs while remaining safe on arbitrary UTF-8.
+/// Tab stops used by `cosmic-text` (`Buffer::tab_width` default), counted from the line start.
+const TAB_COLS: usize = 8;
+
+/// Monospace cells taken by `ch` at column `col`: tabs jump to the next stop, East Asian wide
+/// characters and emoji take two cells, combining marks none.
+fn char_cols(ch: char, col: usize) -> usize {
+    match ch {
+        ' '..='~' => 1,
+        '\t' => TAB_COLS - col % TAB_COLS,
+        _ => UnicodeWidthChar::width(ch).unwrap_or(1),
+    }
+}
+
+/// Splits `content` into visual line byte ranges `(start, end)` that fit in `max_cols` monospace
+/// cells, breaking after spaces/tabs and around wide (CJK) characters like `cosmic-text` does,
+/// while remaining safe on arbitrary UTF-8.
 fn wrap_visual_lines(content: &str, max_cols: usize, out: &mut Vec<(usize, usize)>) {
     out.clear();
     let max_cols = max_cols.max(1);
     let base = content.as_ptr() as usize;
 
     for logical in content.split('\n') {
+        // `\r\n` endings: the `\r` is part of the line break, not of the text.
+        let logical = logical.strip_suffix('\r').unwrap_or(logical);
         let logical_start = logical.as_ptr() as usize - base;
         let logical_end = logical_start + logical.len();
         if logical.is_empty() {
@@ -840,27 +857,37 @@ fn wrap_visual_lines(content: &str, max_cols: usize, out: &mut Vec<(usize, usize
         let mut seg_start = 0usize;
         while seg_start < logical.len() {
             let rem = &logical[seg_start..];
-            let mut last_space_end: Option<usize> = None;
-            let mut split_at: Option<usize> = None;
+            let mut cols = 0usize;
+            // Byte offset where the next visual line may start without splitting a word.
+            let mut last_break: Option<usize> = None;
+            let mut split: Option<(usize, char)> = None;
 
-            for (cols, (byte_idx, ch)) in rem.char_indices().enumerate() {
-                if cols == max_cols {
-                    split_at = Some(byte_idx);
+            for (byte_idx, ch) in rem.char_indices() {
+                let w = char_cols(ch, cols);
+                // Always keep at least one character per line, even if it is wider than the view.
+                if cols + w > max_cols && byte_idx > 0 {
+                    split = Some((byte_idx, ch));
                     break;
                 }
-                if ch == ' ' || ch == '\t' {
-                    last_space_end = Some(byte_idx + ch.len_utf8());
+                cols += w;
+                if ch == ' ' || ch == '\t' || w >= 2 {
+                    last_break = Some(byte_idx + ch.len_utf8());
                 }
             }
 
-            let Some(hard_split) = split_at else {
+            let Some((hard_split, split_ch)) = split else {
                 out.push((logical_start + seg_start, logical_end));
                 break;
             };
 
-            let advance = match last_space_end {
-                Some(space_end) if space_end > 0 => space_end,
-                _ => hard_split,
+            let advance = if split_ch == ' ' || split_ch == '\t' {
+                // The line is full right before a blank: break there and drop the blank.
+                hard_split + split_ch.len_utf8()
+            } else if char_cols(split_ch, cols) >= 2 {
+                // Wide characters can start a new line on their own.
+                hard_split
+            } else {
+                last_break.unwrap_or(hard_split)
             };
             let trimmed_end = rem[..advance].trim_end_matches([' ', '\t']).len();
             let line_end = if trimmed_end > 0 {
@@ -1514,5 +1541,44 @@ mod tests {
         }
         assert_eq!(&text[lines[0].0..lines[0].1], "prima riga");
         assert_eq!(&text[lines[1].0..lines[1].1], "");
+    }
+
+    fn wrapped(text: &str, max_cols: usize) -> Vec<&str> {
+        let mut lines = Vec::new();
+        wrap_visual_lines(text, max_cols, &mut lines);
+        lines.iter().map(|&(s, e)| &text[s..e]).collect()
+    }
+
+    #[test]
+    fn wrap_visual_lines_counts_wide_characters_and_tabs_as_rendered() {
+        // CJK and emoji take two monospace cells.
+        assert_eq!(
+            wrapped("日本語のテキスト", 10),
+            vec!["日本語のテ", "キスト"]
+        );
+        assert_eq!(
+            wrapped("ok ✅✅✅✅ fine", 6),
+            vec!["ok ✅", "✅✅✅", "fine"]
+        );
+        // Tabs advance to the next 8-column stop, as cosmic-text renders them.
+        assert_eq!(wrapped("a\tb\tc", 12), vec!["a\tb", "c"]);
+        // Text before a CJK run stays on the same line; CJK breaks between characters.
+        assert_eq!(
+            wrapped("0: 日本語のテキスト", 10),
+            vec!["0: 日本語", "のテキスト"]
+        );
+        assert_eq!(wrapped("日本語abc def", 8), vec!["日本語", "abc def"]);
+        // A character wider than the view still makes progress.
+        assert_eq!(wrapped("日本", 1), vec!["日", "本"]);
+    }
+
+    #[test]
+    fn wrap_visual_lines_breaks_at_a_blank_that_ends_a_full_line() {
+        assert_eq!(wrapped("aaa bbb ccc", 7), vec!["aaa bbb", "ccc"]);
+    }
+
+    #[test]
+    fn wrap_visual_lines_drops_carriage_returns_of_crlf_endings() {
+        assert_eq!(wrapped("uno\r\ndue\r\n", 40), vec!["uno", "due", ""]);
     }
 }

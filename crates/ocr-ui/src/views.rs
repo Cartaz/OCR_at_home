@@ -884,11 +884,12 @@ fn render_batch_result_row<'a>(item: BatchResultRow<'a>, app: &App) -> Element<'
     let mut col = column![header_btn].width(Length::Fill);
     if open {
         col = col.push(
+            // 1.3 is the line height `text()` used here before virtualization.
             container(virtualized_mono_text(
                 item.text,
                 12,
                 COLOR_TEXT_PRIMARY,
-                1.35,
+                1.3,
             ))
             .padding(Padding {
                 top: 12.0,

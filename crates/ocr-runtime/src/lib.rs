@@ -93,6 +93,21 @@ Available devices:
     }
 
     #[test]
+    fn server_reads_images_at_the_full_resolution_glm_ocr_supports() {
+        let backend = LlamaServerBackend::new(0, AppPaths::resolve(), None);
+        let models = crate::llama_models::VerifiedModelPaths {
+            main: "m.gguf".into(),
+            mmproj: "p.gguf".into(),
+        };
+        let args = backend.build_command(&models, 1234);
+        let at = args
+            .iter()
+            .position(|a| a == "--image-max-tokens")
+            .expect("flag");
+        assert_eq!(args[at + 1], "4096");
+    }
+
+    #[test]
     fn ocr_image_api_sends_exact_prompt_and_parses_response() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();

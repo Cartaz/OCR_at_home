@@ -29,6 +29,9 @@ use crate::llama_ocr_api::{ApiError, InferenceOptions, RecognizedText, ocr_image
 
 pub const LLAMA_SERVER_HOST: &str = "127.0.0.1";
 pub const N_PARALLEL: u32 = 1;
+/// Image tokens GLM-OCR supports. llama.cpp caps images at 2116 tokens by default, which
+/// shrinks A4 pages and loses apostrophes and thin strokes.
+pub const IMAGE_MAX_TOKENS: u32 = 4096;
 /// A cold first start compiles the SYCL kernels.
 pub const STARTUP_TIMEOUT: Duration = Duration::from_secs(180);
 /// Consecutive pages that crash or hang the server before giving up on the remaining ones.
@@ -102,6 +105,8 @@ impl LlamaServerBackend {
         args.extend(self.runtime_args());
         args.push("--parallel".to_string());
         args.push(N_PARALLEL.to_string());
+        args.push("--image-max-tokens".to_string());
+        args.push(IMAGE_MAX_TOKENS.to_string());
         args.push("--metrics".to_string());
         args
     }

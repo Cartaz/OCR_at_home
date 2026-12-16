@@ -1,5 +1,30 @@
 # Changelog
 
+## [2.1.0] — 2026-12-17 — Interfaccia a 120 Hz e OCR più veloce
+
+### Miglioramenti
+
+- llama.cpp aggiornato alla 1.2.0: l'OCR di una pagina è da 1,8 a 2,6 volte più veloce (sui documenti di prova da 95 a 53 s, da 48 a 22 s e da 59 a 23 s), con lo stesso testo riconosciuto. Le pagine vengono ancora lette alla piena risoluzione supportata da GLM-OCR.
+- Con il contesto predefinito il server usa solo la memoria libera: con poca RAM la GPU non va più in errore (`DEVICE_LOST`) durante l'OCR.
+- Ogni interazione dell'interfaccia resta sotto gli 8,3 ms di un fotogramma a 120 Hz: il cambio pagina passa da 300 a 6 ms, il passaggio del mouse sui pulsanti da 65 a 0,3 ms, lo scorrimento e il ridimensionamento della finestra da 50–80 a 2–5 ms.
+- Il testo riconosciuto arriva a schermo in 2 ms per pagina invece di 117 ms, e il Log si aggiorna in 3 ms invece di 62 ms: i testi lunghi disegnano solo le righe visibili.
+- La memoria usata scende da 97 a 55 MB al picco e da 44 a 33 MB a riposo.
+- Il salvataggio delle impostazioni non blocca più la finestra.
+- Il miglioramento e la decodifica delle immagini per l'OCR sono circa tre volte più veloci.
+
+### Bug corretti
+
+- Nel Log tornano visibili la casella di selezione, le linee di separazione e gli anelli colorati di stato.
+- Nei riquadri di testo una parola più larga del riquadro va a capo invece di essere tagliata.
+
+### Installazione e sviluppo
+
+- `install.sh` ricompila `llama-server` alla revisione 1.2.0 (circa 15 minuti, una volta sola).
+
+### Sicurezza
+
+- Aggiornato `serde_json` alla 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650, RUSTSEC-2026-0659).
+
 ## [2.0.2] — 2026-12-05 — Riga di comando e finestra del tray
 
 ### Bug corretti

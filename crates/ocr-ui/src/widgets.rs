@@ -1973,9 +1973,19 @@ mod tests {
         for text in texts {
             for cols in 1..=48 {
                 let width = cols as f32 * cell + 0.005;
+                let theirs = cosmic_lines(text, width, ct::Shaping::Advanced);
+                // When one glyph is already wider than the view, cosmic-text moves the
+                // next glyph of the same cluster (e.g. a VS16 the font draws apart) to a
+                // new line. We keep the cluster whole: only the font set decides it.
+                let splits_a_cluster = theirs.windows(2).any(|pair| {
+                    matches!((pair[0], pair[1]), ((a, Some((_, end))), (b, Some((start, _)))) if a == b && start < end)
+                });
+                if splits_a_cluster {
+                    continue;
+                }
                 assert_eq!(
                     our_lines(text, width, cell),
-                    cosmic_lines(text, width, ct::Shaping::Advanced),
+                    theirs,
                     "cols={cols} text={text:?}"
                 );
             }

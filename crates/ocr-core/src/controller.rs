@@ -1,6 +1,7 @@
 //! Central application controller and operation coordinator.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -59,6 +60,9 @@ pub struct AppController {
     output_workflow: Arc<OutputWorkflow>,
     process_manager: Arc<ProcessManager>,
     settings_saver: SettingsSaver,
+    settings_save_lock: Mutex<()>,
+    /// Set by [`AppController::apply_settings_in_memory`] until the change reaches the disk.
+    settings_dirty: AtomicBool,
     state: Arc<Mutex<ControllerState>>,
 }
 
@@ -127,6 +131,8 @@ impl AppController {
             output_workflow,
             process_manager,
             settings_saver,
+            settings_save_lock: Mutex::new(()),
+            settings_dirty: AtomicBool::new(false),
             state,
         })
     }
@@ -691,23 +697,81 @@ impl AppController {
     // --- Settings & Output -------------------------------------------------
 
     pub fn update_settings(&self, patch: SettingsPatch) -> Result<Settings, OcrError> {
+        let _save_guard = self
+            .settings_save_lock
+            .lock()
+            .map_err(|_| OcrError::Runtime("Settings save lock poisoned".to_string()))?;
+        // Cleared before the snapshot: an in-memory change made after it marks the settings dirty
+        // again, so it still reaches the disk later.
+        let was_dirty = self.settings_dirty.swap(false, Ordering::SeqCst);
         let current = self.settings();
-        let updated = current.apply_patch(&patch)?;
-        (self.settings_saver)(&updated)?;
-        {
+        let updated = match current.apply_patch(&patch) {
+            Ok(updated) => updated,
+            Err(err) => {
+                self.settings_dirty.fetch_or(was_dirty, Ordering::SeqCst);
+                return Err(err);
+            }
+        };
+        if let Err(err) = (self.settings_saver)(&updated) {
+            self.settings_dirty.fetch_or(was_dirty, Ordering::SeqCst);
+            return Err(err);
+        }
+        let updated = {
             let mut guard = self
                 .state
                 .lock()
                 .map_err(|_| OcrError::Runtime("Controller lock poisoned".to_string()))?;
+            // Re-apply to the live settings so an in-memory change made meanwhile is kept.
+            let updated = guard.settings.apply_patch(&patch).unwrap_or(updated);
             guard.settings = updated.clone();
             if patch.model_auto_unload_minutes.is_some() {
                 guard.idle_since = Instant::now();
             }
-        }
+            updated
+        };
         self.bus.emit(AppEvent::ConfigChanged {
             non_geometry: patch.has_non_geometry_changes(),
         });
         Ok(updated)
+    }
+
+    /// Validates and applies `patch` in memory without blocking on disk I/O.
+    /// Pair with [`Self::persist_current_settings`] on a background worker thread.
+    pub fn apply_settings_in_memory(&self, patch: SettingsPatch) -> Result<Settings, OcrError> {
+        let updated = {
+            let mut guard = self
+                .state
+                .lock()
+                .map_err(|_| OcrError::Runtime("Controller lock poisoned".to_string()))?;
+            let updated = guard.settings.apply_patch(&patch)?;
+            guard.settings = updated.clone();
+            if patch.model_auto_unload_minutes.is_some() {
+                guard.idle_since = Instant::now();
+            }
+            updated
+        };
+        self.settings_dirty.store(true, Ordering::SeqCst);
+        self.bus.emit(AppEvent::ConfigChanged {
+            non_geometry: patch.has_non_geometry_changes(),
+        });
+        Ok(updated)
+    }
+
+    /// Writes the latest in-memory settings to disk, if any change is still unsaved.
+    pub fn persist_current_settings(&self) -> Result<(), OcrError> {
+        let _save_guard = self
+            .settings_save_lock
+            .lock()
+            .map_err(|_| OcrError::Runtime("Settings save lock poisoned".to_string()))?;
+        if !self.settings_dirty.swap(false, Ordering::SeqCst) {
+            return Ok(());
+        }
+        let latest = self.settings();
+        let result = (self.settings_saver)(&latest);
+        if result.is_err() {
+            self.settings_dirty.store(true, Ordering::SeqCst);
+        }
+        result
     }
 
     pub fn request_save_single_result(
@@ -768,6 +832,10 @@ impl AppController {
 
         self.output_workflow.shutdown();
         self.engine.shutdown();
+        // A background save may not have started yet: write any unsaved change before exit.
+        if let Err(err) = self.persist_current_settings() {
+            tracing::warn!("Settings not saved at shutdown: {err}");
+        }
         if let Ok(mut guard) = self.state.lock() {
             guard.initialized = false;
         }
@@ -794,5 +862,155 @@ fn finish_operation_static(
         bus.emit(AppEvent::OperationChanged {
             operation: OperationKind::Idle,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+    use crate::engine::OcrBackend;
+    use crate::models::BackendStatus;
+
+    struct NoopProbe;
+    impl HardwareProbe for NoopProbe {
+        fn probe(&self) -> BackendStatus {
+            BackendStatus::new(true, "test")
+        }
+    }
+
+    #[test]
+    fn apply_in_memory_and_persist_serializes_latest_settings() {
+        let saves = Arc::new(AtomicUsize::new(0));
+        let last_saved = Arc::new(Mutex::new(None::<Settings>));
+        let saves_cb = Arc::clone(&saves);
+        let last_cb = Arc::clone(&last_saved);
+        let saver: SettingsSaver = Arc::new(move |s: &Settings| {
+            saves_cb.fetch_add(1, Ordering::SeqCst);
+            *last_cb.lock().unwrap() = Some(s.clone());
+            Ok(())
+        });
+
+        let bus = EventBus::new();
+        let engine = Arc::new(OcrEngine::new(Arc::new(|| -> Box<dyn OcrBackend> {
+            unreachable!("no backend needed")
+        })));
+        let ctrl =
+            AppController::with_saver(Settings::default(), saver, bus, engine, Arc::new(NoopProbe));
+
+        let updated = ctrl
+            .apply_settings_in_memory(SettingsPatch {
+                preprocessing_enabled: Some(false),
+                ..Default::default()
+            })
+            .expect("valid patch");
+        assert!(!updated.preprocessing_enabled);
+        assert_eq!(saves.load(Ordering::SeqCst), 0);
+
+        // Invalid patch must fail without mutating state or touching disk.
+        assert!(
+            ctrl.apply_settings_in_memory(SettingsPatch {
+                llama_context_size: Some(99),
+                ..Default::default()
+            })
+            .is_err()
+        );
+        assert_eq!(saves.load(Ordering::SeqCst), 0);
+
+        ctrl.persist_current_settings().expect("persist succeeds");
+        assert_eq!(saves.load(Ordering::SeqCst), 1);
+        // Nothing left to write: a second background save is a no-op.
+        ctrl.persist_current_settings().expect("persist succeeds");
+        assert_eq!(saves.load(Ordering::SeqCst), 1);
+        assert!(
+            !last_saved
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .preprocessing_enabled
+        );
+    }
+
+    #[test]
+    fn shutdown_writes_settings_whose_background_save_never_ran() {
+        let saves = Arc::new(AtomicUsize::new(0));
+        let saves_cb = Arc::clone(&saves);
+        let saver: SettingsSaver = Arc::new(move |_: &Settings| {
+            saves_cb.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        });
+        let engine = Arc::new(OcrEngine::new(Arc::new(|| -> Box<dyn OcrBackend> {
+            unreachable!("no backend needed")
+        })));
+        let ctrl = AppController::with_saver(
+            Settings::default(),
+            saver,
+            EventBus::new(),
+            engine,
+            Arc::new(NoopProbe),
+        );
+
+        ctrl.apply_settings_in_memory(SettingsPatch {
+            preprocessing_enabled: Some(false),
+            ..Default::default()
+        })
+        .expect("valid patch");
+        assert_eq!(saves.load(Ordering::SeqCst), 0);
+
+        ctrl.shutdown();
+        assert_eq!(saves.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn update_settings_keeps_an_in_memory_change_made_while_it_saves() {
+        let ctrl_slot: Arc<std::sync::OnceLock<std::sync::Weak<AppController>>> =
+            Arc::new(std::sync::OnceLock::new());
+        let saved = Arc::new(Mutex::new(Vec::<Settings>::new()));
+        let (slot_cb, saved_cb) = (Arc::clone(&ctrl_slot), Arc::clone(&saved));
+        let saver: SettingsSaver = Arc::new(move |s: &Settings| {
+            let first = {
+                let mut saved = saved_cb.lock().unwrap();
+                saved.push(s.clone());
+                saved.len() == 1
+            };
+            // The first save races with a Save click handled in memory.
+            if first && let Some(ctrl) = slot_cb.get().and_then(std::sync::Weak::upgrade) {
+                ctrl.apply_settings_in_memory(SettingsPatch {
+                    preprocessing_enabled: Some(false),
+                    ..Default::default()
+                })
+                .expect("valid patch");
+            }
+            Ok(())
+        });
+        let engine = Arc::new(OcrEngine::new(Arc::new(|| -> Box<dyn OcrBackend> {
+            unreachable!("no backend needed")
+        })));
+        let ctrl = AppController::with_saver(
+            Settings::default(),
+            saver,
+            EventBus::new(),
+            engine,
+            Arc::new(NoopProbe),
+        );
+        ctrl_slot.set(Arc::downgrade(&ctrl)).unwrap();
+
+        let updated = ctrl
+            .update_settings(SettingsPatch {
+                window_width: Some(1300),
+                ..Default::default()
+            })
+            .expect("valid patch");
+        assert_eq!(updated.window_width, 1300);
+        assert!(!updated.preprocessing_enabled, "in-memory change was lost");
+
+        // The racing change is still unsaved, so the next background save writes it.
+        ctrl.persist_current_settings().expect("persist succeeds");
+        let saved = saved.lock().unwrap();
+        assert_eq!(saved.len(), 2);
+        assert!(!saved[1].preprocessing_enabled);
+        assert_eq!(saved[1].window_width, 1300);
     }
 }

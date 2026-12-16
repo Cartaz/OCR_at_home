@@ -3,7 +3,9 @@
 use iced::widget::{Space, button, column, container, row, scrollable, text};
 use iced::{Alignment, Element, Length, Padding};
 use ocr_core::models::OperationKind;
-use suite_ui::{CssNeuPreset, css_neu_surface, window_root};
+use suite_ui::{CssNeuPreset, window_root};
+
+use crate::neu_surface::css_neu_surface;
 
 use crate::app::{ActiveView, App, BatchFileRow, BatchResultRow, Message};
 use crate::icons::{IconName, IconTone};
@@ -12,7 +14,8 @@ use crate::widgets::{
     SelectOption, chip, field_label, font_mono, font_ui_bold, font_ui_semibold, hairline,
     inset_text_view, meta_text, nav_button, neu_button, neu_checkbox, neu_compact_text_button,
     neu_icon_button, neu_select, neu_text_input, panel, progress_block, scrollbar_style,
-    section_heading, setting_row, status_dot, status_pill, transparent_button_style,
+    section_heading, setting_row, status_dot, status_pill, tight_overlay_root,
+    transparent_button_style, virtualized_mono_text,
 };
 
 pub fn render_root(app: &App) -> Element<'_, Message> {
@@ -35,7 +38,7 @@ pub fn render_root(app: &App) -> Element<'_, Message> {
 
     // The theme already fills the window: a second full-window background would be redrawn in
     // full for every area that changes.
-    window_root(root).into()
+    tight_overlay_root(window_root(root))
 }
 
 fn nav_items() -> &'static [(ActiveView, &'static str, IconName, &'static str)] {
@@ -881,12 +884,13 @@ fn render_batch_result_row<'a>(item: BatchResultRow<'a>, app: &App) -> Element<'
     let mut col = column![header_btn].width(Length::Fill);
     if open {
         col = col.push(
-            container(
-                text(item.text)
-                    .font(font_mono())
-                    .size(12)
-                    .color(COLOR_TEXT_PRIMARY),
-            )
+            // 1.3 is the line height `text()` used here before virtualization.
+            container(virtualized_mono_text(
+                item.text,
+                12,
+                COLOR_TEXT_PRIMARY,
+                1.3,
+            ))
             .padding(Padding {
                 top: 12.0,
                 right: 16.0,

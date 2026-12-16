@@ -921,6 +921,10 @@ fn wrap_visual_lines(
     out.clear();
     let max_w = max_w.max(1.0) + WRAP_TOLERANCE;
     let tab_w = tab_w.max(1.0);
+    // Printable ASCII takes one cell each: such lines (logs, most Latin OCR text) take a byte
+    // scan with the same result as the general loop below.
+    let cell = advance(' ');
+    let ascii_cols = ((max_w / cell).floor() as usize).max(1);
 
     logical_lines(content, |logical_start, logical_end| {
         let logical = &content[logical_start..logical_end];
@@ -928,6 +932,7 @@ fn wrap_visual_lines(
             out.push((logical_start, logical_end));
             return;
         }
+        let printable_ascii = logical.bytes().all(|b| (b' '..=b'~').contains(&b));
 
         let mut seg_start = 0usize;
         while seg_start < logical.len() {
@@ -937,20 +942,31 @@ fn wrap_visual_lines(
             let mut last_break: Option<usize> = None;
             let mut split: Option<(usize, char)> = None;
 
-            for (byte_idx, ch) in rem.char_indices() {
-                let w = if ch == '\t' {
-                    ((x / tab_w).floor() + 1.0) * tab_w - x
-                } else {
-                    advance(ch)
-                };
-                // Always keep at least one character per line, even if it is wider than the view.
-                if x + w > max_w && byte_idx > 0 {
-                    split = Some((byte_idx, ch));
-                    break;
+            if printable_ascii {
+                let bytes = rem.as_bytes();
+                if bytes.len() > ascii_cols {
+                    split = Some((ascii_cols, char::from(bytes[ascii_cols])));
+                    last_break = bytes[..ascii_cols]
+                        .iter()
+                        .rposition(|&b| b == b' ')
+                        .map(|p| p + 1);
                 }
-                x += w;
-                if ch == ' ' || ch == '\t' || is_wide(ch) {
-                    last_break = Some(byte_idx + ch.len_utf8());
+            } else {
+                for (byte_idx, ch) in rem.char_indices() {
+                    let w = if ch == '\t' {
+                        ((x / tab_w).floor() + 1.0) * tab_w - x
+                    } else {
+                        advance(ch)
+                    };
+                    // Always keep at least one character per line, even if wider than the view.
+                    if x + w > max_w && byte_idx > 0 {
+                        split = Some((byte_idx, ch));
+                        break;
+                    }
+                    x += w;
+                    if ch == ' ' || ch == '\t' || is_wide(ch) {
+                        last_break = Some(byte_idx + ch.len_utf8());
+                    }
                 }
             }
 
@@ -1656,6 +1672,26 @@ mod tests {
         }
         assert_eq!(&text[lines[0].0..lines[0].1], "prima riga");
         assert_eq!(&text[lines[1].0..lines[1].1], "");
+    }
+
+    #[test]
+    fn wrap_visual_lines_ascii_fast_path_matches_the_general_loop() {
+        // A trailing 'é' sends every line of the text through the general loop.
+        let base = "aaa bbb  cccccccccccccccc d e ffff ggggggggggggggggggggggggg h  ii jjj";
+        let slow_text = format!("{base}é");
+        for cols in 1..40 {
+            let fast = wrapped(base, cols);
+            let slow = wrapped(&slow_text, cols);
+            let slow_without_tail: Vec<&str> = slow
+                .iter()
+                .map(|l| l.trim_end_matches('é'))
+                .filter(|l| !l.is_empty())
+                .collect();
+            let fast_nonempty: Vec<&str> = fast.into_iter().filter(|l| !l.is_empty()).collect();
+            // Only the last line can differ (it holds the extra character).
+            let n = fast_nonempty.len().min(slow_without_tail.len()) - 1;
+            assert_eq!(fast_nonempty[..n], slow_without_tail[..n], "cols={cols}");
+        }
     }
 
     /// Wraps with one cell per column: two for wide characters, as unicode-width says.

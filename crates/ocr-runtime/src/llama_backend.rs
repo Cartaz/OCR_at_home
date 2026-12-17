@@ -94,12 +94,10 @@ impl LlamaServerBackend {
     }
 
     /// Environment for llama-server. Settings go in `LLAMA_ARG_*` variables, which a build
-    /// that predates them ignores instead of refusing to start; inherited ones are dropped so
-    /// the shell cannot override them. Stock lets llama.cpp size the context to free memory,
-    /// never below [`MIN_FITTED_CONTEXT`].
+    /// that predates them ignores instead of refusing to start. Stock lets llama.cpp size the
+    /// context to free memory, never below [`MIN_FITTED_CONTEXT`].
     pub fn spawn_env(&self, server_path: &Path) -> HashMap<String, String> {
         let mut env = sycl_runtime_env_for(Some(server_path));
-        env.retain(|key, _| !key.starts_with("LLAMA_ARG_"));
         env.insert(
             "LLAMA_ARG_IMAGE_MAX_TOKENS".to_string(),
             IMAGE_MAX_TOKENS.to_string(),

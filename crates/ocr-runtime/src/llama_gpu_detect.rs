@@ -112,7 +112,10 @@ pub fn sycl_runtime_env_for(server_path: Option<&Path>) -> HashMap<String, Strin
             extra_libs.push(data_lib);
         }
     }
-    build_sycl_env(None, &extra_libs, true)
+    let mut env = build_sycl_env(None, &extra_libs, true);
+    // The app sets llama-server's options itself; the shell's must not change or break them.
+    env.retain(|key, _| !key.starts_with("LLAMA_ARG_"));
+    env
 }
 
 /// Parses `llama-server --list-devices` output for SYCL devices.

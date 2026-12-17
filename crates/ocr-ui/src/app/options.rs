@@ -47,10 +47,6 @@ pub(super) fn build_context_size_options(current: u32) -> Vec<SelectOption<u32>>
             value: 0,
         },
         SelectOption {
-            label: "8192 token".to_string(),
-            value: 8192,
-        },
-        SelectOption {
             label: "16384 token".to_string(),
             value: 16384,
         },

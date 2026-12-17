@@ -93,18 +93,16 @@ Available devices:
     }
 
     #[test]
-    fn server_reads_images_at_the_full_resolution_glm_ocr_supports() {
-        let backend = LlamaServerBackend::new(0, AppPaths::resolve(), None);
-        let models = crate::llama_models::VerifiedModelPaths {
-            main: "m.gguf".into(),
-            mmproj: "p.gguf".into(),
-        };
-        let args = backend.build_command(&models, 1234);
-        let at = args
-            .iter()
-            .position(|a| a == "--image-max-tokens")
-            .expect("flag");
-        assert_eq!(args[at + 1], "4096");
+    fn server_reads_full_resolution_images_and_keeps_room_for_a_dense_page() {
+        let image = ("LLAMA_ARG_IMAGE_MAX_TOKENS", "4096".to_string());
+        let stock = LlamaServerBackend::new(0, AppPaths::resolve(), None);
+        assert_eq!(
+            stock.server_env(),
+            vec![image.clone(), ("LLAMA_ARG_FIT_CTX", "16384".to_string())]
+        );
+
+        let custom = LlamaServerBackend::new(8192, AppPaths::resolve(), None);
+        assert_eq!(custom.server_env(), vec![image]);
     }
 
     #[test]

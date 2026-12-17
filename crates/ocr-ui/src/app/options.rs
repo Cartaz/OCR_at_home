@@ -41,7 +41,7 @@ pub(super) fn build_auto_unload_options(current: u32) -> Vec<SelectOption<u32>> 
 pub(super) fn build_context_size_options(current: u32) -> Vec<SelectOption<u32>> {
     let mut opts = vec![
         SelectOption {
-            label: "Default llama.cpp".to_string(),
+            label: "Automatico (min. 16384 token)".to_string(),
             value: 0,
         },
         SelectOption {

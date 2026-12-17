@@ -32,6 +32,9 @@ pub const N_PARALLEL: u32 = 1;
 /// Image tokens GLM-OCR supports. llama.cpp caps images at 2116 tokens by default, which
 /// shrinks A4 pages and loses apostrophes and thin strokes.
 pub const IMAGE_MAX_TOKENS: u32 = 4096;
+/// Smallest context llama.cpp may pick when it sizes the context to free memory: a full
+/// page plus the longest answer. Its own floor is 4096 tokens, which a dense page overflows.
+pub const MIN_FITTED_CONTEXT: u32 = 16384;
 /// A cold first start compiles the SYCL kernels.
 pub const STARTUP_TIMEOUT: Duration = Duration::from_secs(180);
 /// Consecutive pages that crash or hang the server before giving up on the remaining ones.
@@ -89,6 +92,17 @@ impl LlamaServerBackend {
         }
     }
 
+    /// Settings passed as `LLAMA_ARG_*` variables: a llama-server build that predates them
+    /// ignores them instead of refusing to start. Stock lets llama.cpp size the context to
+    /// free memory, never below [`MIN_FITTED_CONTEXT`].
+    pub fn server_env(&self) -> Vec<(&'static str, String)> {
+        let mut env = vec![("LLAMA_ARG_IMAGE_MAX_TOKENS", IMAGE_MAX_TOKENS.to_string())];
+        if self.context_size == 0 {
+            env.push(("LLAMA_ARG_FIT_CTX", MIN_FITTED_CONTEXT.to_string()));
+        }
+        env
+    }
+
     pub fn build_command(&self, models: &VerifiedModelPaths, port: u16) -> Vec<String> {
         let mut args = vec![
             "-m".to_string(),
@@ -105,8 +119,6 @@ impl LlamaServerBackend {
         args.extend(self.runtime_args());
         args.push("--parallel".to_string());
         args.push(N_PARALLEL.to_string());
-        args.push("--image-max-tokens".to_string());
-        args.push(IMAGE_MAX_TOKENS.to_string());
         args.push("--metrics".to_string());
         args
     }
@@ -216,8 +228,14 @@ impl LlamaServerBackend {
             });
         }
 
+        let mut env = sycl_runtime_env_for(Some(&server_path));
+        env.extend(
+            self.server_env()
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v)),
+        );
         let spec = SpawnSpec::new(&server_path, args)
-            .with_env(sycl_runtime_env_for(Some(&server_path)))
+            .with_env(env)
             .with_stdout_log(&log_path);
         let mut owned = ProcessSpawner::global().spawn(spec).map_err(|e| {
             OcrError::model_load("llama-server", format!("Impossibile avviare: {e}"))

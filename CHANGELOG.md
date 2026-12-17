@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.1.1] — 2026-12-17 — Contesto minimo per le pagine dense
+
+### Bug corretti
+
+- Con il contesto predefinito e poca RAM libera, llama.cpp 1.2.0 poteva ridurre il contesto a 4096 token: una pagina densa ne usa fino a 4089 e sarebbe stata troncata o rifiutata. Ora il contesto non scende sotto i 16384 token, e nelle impostazioni l'opzione si chiama «Automatico (min. 16384 token)».
+- Un `llama-server` compilato prima della 1.2.0 non rifiuta più di partire: le opzioni nuove (risoluzione delle immagini e contesto minimo) gli arrivano come variabili d'ambiente, che ignora.
+
 ## [2.1.0] — 2026-12-17 — Interfaccia a 120 Hz e OCR più veloce
 
 ### Miglioramenti

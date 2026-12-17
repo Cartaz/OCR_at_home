@@ -1130,7 +1130,7 @@ fn render_settings_view(app: &App, compact: bool, narrow: bool) -> Element<'_, M
                 |opt: SelectOption<u32>| Message::FormSelectContextSize(opt.value),
             ),
             Space::new().height(8.0),
-            text("Token riservati da llama-server. Valori più bassi occupano meno memoria GPU; il default di llama.cpp usa il contesto massimo del modello. Si applica al prossimo caricamento del modello.")
+            text("Token riservati da llama-server. Automatico si adatta alla memoria libera senza scendere sotto i 16384 token di una pagina densa; valori più bassi occupano meno memoria GPU. Si applica al prossimo caricamento del modello.")
                 .size(11)
                 .color(COLOR_TEXT_MUTED),
             Space::new().height(20.0),

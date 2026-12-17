@@ -4,6 +4,7 @@
 //! - Loopback `127.0.0.1` only, no CPU/Vulkan fallback.
 //! - A server crash is recovered page by page: the pages already recognized are kept.
 
+use std::collections::HashMap;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -92,13 +93,22 @@ impl LlamaServerBackend {
         }
     }
 
-    /// Settings passed as `LLAMA_ARG_*` variables: a llama-server build that predates them
-    /// ignores them instead of refusing to start. Stock lets llama.cpp size the context to
-    /// free memory, never below [`MIN_FITTED_CONTEXT`].
-    pub fn server_env(&self) -> Vec<(&'static str, String)> {
-        let mut env = vec![("LLAMA_ARG_IMAGE_MAX_TOKENS", IMAGE_MAX_TOKENS.to_string())];
+    /// Environment for llama-server. Settings go in `LLAMA_ARG_*` variables, which a build
+    /// that predates them ignores instead of refusing to start; inherited ones are dropped so
+    /// the shell cannot override them. Stock lets llama.cpp size the context to free memory,
+    /// never below [`MIN_FITTED_CONTEXT`].
+    pub fn spawn_env(&self, server_path: &Path) -> HashMap<String, String> {
+        let mut env = sycl_runtime_env_for(Some(server_path));
+        env.retain(|key, _| !key.starts_with("LLAMA_ARG_"));
+        env.insert(
+            "LLAMA_ARG_IMAGE_MAX_TOKENS".to_string(),
+            IMAGE_MAX_TOKENS.to_string(),
+        );
         if self.context_size == 0 {
-            env.push(("LLAMA_ARG_FIT_CTX", MIN_FITTED_CONTEXT.to_string()));
+            env.insert(
+                "LLAMA_ARG_FIT_CTX".to_string(),
+                MIN_FITTED_CONTEXT.to_string(),
+            );
         }
         env
     }
@@ -228,14 +238,8 @@ impl LlamaServerBackend {
             });
         }
 
-        let mut env = sycl_runtime_env_for(Some(&server_path));
-        env.extend(
-            self.server_env()
-                .into_iter()
-                .map(|(k, v)| (k.to_string(), v)),
-        );
         let spec = SpawnSpec::new(&server_path, args)
-            .with_env(env)
+            .with_env(self.spawn_env(&server_path))
             .with_stdout_log(&log_path);
         let mut owned = ProcessSpawner::global().spawn(spec).map_err(|e| {
             OcrError::model_load("llama-server", format!("Impossibile avviare: {e}"))

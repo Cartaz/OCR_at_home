@@ -3,6 +3,7 @@
 use iced::widget::{Space, button, column, container, row, scrollable, text};
 use iced::{Alignment, Element, Length, Padding};
 use ocr_core::models::OperationKind;
+use ocr_runtime::llama_backend::MIN_FITTED_CONTEXT;
 use suite_ui::{CssNeuPreset, window_root};
 
 use crate::neu_surface::css_neu_surface;
@@ -1130,7 +1131,7 @@ fn render_settings_view(app: &App, compact: bool, narrow: bool) -> Element<'_, M
                 |opt: SelectOption<u32>| Message::FormSelectContextSize(opt.value),
             ),
             Space::new().height(8.0),
-            text("Token riservati da llama-server. Automatico si adatta alla memoria libera senza scendere sotto i 16384 token di una pagina densa; valori più bassi occupano meno memoria GPU. Si applica al prossimo caricamento del modello.")
+            text(format!("Token riservati da llama-server. Automatico si adatta alla memoria libera senza scendere sotto i {MIN_FITTED_CONTEXT} token di una pagina densa; valori più bassi occupano meno memoria GPU. Si applica al prossimo caricamento del modello."))
                 .size(11)
                 .color(COLOR_TEXT_MUTED),
             Space::new().height(20.0),

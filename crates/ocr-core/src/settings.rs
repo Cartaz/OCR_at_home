@@ -125,7 +125,7 @@ pub fn validate_llama_context_size(value: i64) -> Result<u32, OcrError> {
     }
     if value < i64::from(LLAMA_CONTEXT_MIN) || value > i64::from(LLAMA_CONTEXT_MAX) {
         return Err(OcrError::InvalidValue(format!(
-            "Il contesto di llama-server deve essere 0 (default) o tra {LLAMA_CONTEXT_MIN} e {LLAMA_CONTEXT_MAX} token"
+            "Il contesto di llama-server deve essere 0 (automatico) o tra {LLAMA_CONTEXT_MIN} e {LLAMA_CONTEXT_MAX} token"
         )));
     }
     Ok(value as u32)

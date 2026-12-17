@@ -1,5 +1,7 @@
 //! Choices offered by the settings form.
 
+use ocr_runtime::llama_backend::MIN_FITTED_CONTEXT;
+
 use crate::widgets::SelectOption;
 
 pub(super) fn build_auto_unload_options(current: u32) -> Vec<SelectOption<u32>> {
@@ -41,12 +43,8 @@ pub(super) fn build_auto_unload_options(current: u32) -> Vec<SelectOption<u32>> 
 pub(super) fn build_context_size_options(current: u32) -> Vec<SelectOption<u32>> {
     let mut opts = vec![
         SelectOption {
-            label: "Default llama.cpp".to_string(),
+            label: format!("Automatico (min. {MIN_FITTED_CONTEXT} token)"),
             value: 0,
-        },
-        SelectOption {
-            label: "8192 token".to_string(),
-            value: 8192,
         },
         SelectOption {
             label: "16384 token".to_string(),
